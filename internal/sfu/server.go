@@ -17,7 +17,8 @@ import (
 
 // Config holds the network settings for media transport.
 type Config struct {
-	// ICEPort is the single UDP port that carries all media. Zero picks a free port.
+	// ICEPort is the UDP port that carries all media, and the TCP port for clients that
+	// cannot reach it over UDP. Zero picks a free port for each.
 	ICEPort int
 	// PublicIPs replace the host's own addresses in ICE candidates when the server sits behind 1:1 NAT.
 	PublicIPs []string
@@ -72,6 +73,8 @@ type Server struct {
 	subAPI  *webrtc.API
 	udp     net.PacketConn
 	udpMux  ice.UDPMux
+	tcp     net.Listener
+	tcpMux  ice.TCPMux
 	mu      sync.Mutex
 	rooms   map[string]*Room
 	members map[*Room]int
@@ -85,22 +88,40 @@ func NewServer(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen on UDP port %d: %w", cfg.ICEPort, err)
 	}
-	mux := webrtc.NewICEUDPMux(nil, udp)
-	pubAPI, err := newAPI(cfg, mux, true)
+	tcp, err := net.ListenTCP("tcp", &net.TCPAddr{Port: cfg.ICEPort})
 	if err != nil {
-		_ = mux.Close()
+		_ = udp.Close()
+		return nil, fmt.Errorf("listen on TCP port %d: %w", cfg.ICEPort, err)
+	}
+	udpMux := webrtc.NewICEUDPMux(nil, udp)
+	tcpMux := ice.NewTCPMuxDefault(ice.TCPMuxParams{
+		Listener:       tcp,
+		ReadBufferSize: tcpReadBuffer,
+		// A slow TCP client then loses packets, which NACK and keyframes repair, instead
+		// of stalling the forwarding loop shared with every other subscriber.
+		WriteBufferSize: tcpWriteBuffer,
+	})
+	closeMuxes := func() {
+		_ = udpMux.Close()
+		_ = tcpMux.Close()
+	}
+	pubAPI, err := newAPI(cfg, udpMux, tcpMux, true)
+	if err != nil {
+		closeMuxes()
 		return nil, err
 	}
-	subAPI, err := newAPI(cfg, mux, false)
+	subAPI, err := newAPI(cfg, udpMux, tcpMux, false)
 	if err != nil {
-		_ = mux.Close()
+		closeMuxes()
 		return nil, err
 	}
 	return &Server{
 		pubAPI:  pubAPI,
 		subAPI:  subAPI,
 		udp:     udp,
-		udpMux:  mux,
+		udpMux:  udpMux,
+		tcp:     tcp,
+		tcpMux:  tcpMux,
 		rooms:   make(map[string]*Room),
 		members: make(map[*Room]int),
 		admit:   cfg.Admit,
@@ -108,13 +129,23 @@ func NewServer(cfg Config) (*Server, error) {
 	}, nil
 }
 
+// Buffer sizes per ICE-TCP connection: 20 packets in, and about a second of 1.2 Mbit/s
+// video plus audio out.
+const (
+	tcpReadBuffer  = 20
+	tcpWriteBuffer = 256 << 10
+)
+
 // ICEAddr returns the local address of the media UDP socket.
 func (s *Server) ICEAddr() net.Addr { return s.udp.LocalAddr() }
 
-// Close stops media transport. Open peer connections fail afterwards.
-func (s *Server) Close() error { return s.udpMux.Close() }
+// ICETCPAddr returns the local address of the media TCP listener.
+func (s *Server) ICETCPAddr() net.Addr { return s.tcp.Addr() }
 
-func newAPI(cfg Config, mux ice.UDPMux, twcc bool) (*webrtc.API, error) {
+// Close stops media transport. Open peer connections fail afterwards.
+func (s *Server) Close() error { return errors.Join(s.udpMux.Close(), s.tcpMux.Close()) }
+
+func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
 	codecs := []struct {
 		params webrtc.RTPCodecParameters
@@ -159,8 +190,11 @@ func newAPI(cfg Config, mux ice.UDPMux, twcc bool) (*webrtc.API, error) {
 	}
 
 	se := webrtc.SettingEngine{}
-	se.SetICEUDPMux(mux)
-	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
+	se.SetICEUDPMux(udpMux)
+	se.SetICETCPMux(tcpMux)
+	se.SetNetworkTypes([]webrtc.NetworkType{
+		webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6, webrtc.NetworkTypeTCP4, webrtc.NetworkTypeTCP6,
+	})
 	if len(cfg.PublicIPs) > 0 {
 		err := se.SetICEAddressRewriteRules(webrtc.ICEAddressRewriteRule{
 			External:        cfg.PublicIPs,

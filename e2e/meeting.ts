@@ -134,8 +134,34 @@ async function createAndJoin(browser: Browser, name: string): Promise<Page> {
   return page;
 }
 
-async function join(browser: Browser, name: string, camera = true): Promise<Page> {
+type JoinOptions = { camera?: boolean; udp?: boolean };
+
+declare global {
+  interface Window {
+    stoaConnections?: Array<RTCPeerConnection>;
+  }
+}
+
+async function join(
+  browser: Browser,
+  name: string,
+  { camera = true, udp = true }: JoinOptions = {},
+): Promise<Page> {
   const page = await newPage(browser, name);
+  if (!udp) {
+    // Keeps each peer connection so the test can read which transport it chose.
+    await page.addInitScript(() => {
+      const Original = RTCPeerConnection;
+      const connections: Array<RTCPeerConnection> = [];
+      Object.assign(window, { stoaConnections: connections });
+      window.RTCPeerConnection = class extends Original {
+        constructor(config?: RTCConfiguration) {
+          super(config);
+          connections.push(this);
+        }
+      };
+    });
+  }
   if (!camera) {
     await page.addInitScript(() => {
       const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -155,15 +181,15 @@ async function join(browser: Browser, name: string, camera = true): Promise<Page
 
 let failed = false;
 let browser: Browser | null = null;
+let noUDP: Browser | null = null;
+const browserArgs = [
+  "--autoplay-policy=no-user-gesture-required",
+  "--use-fake-device-for-media-stream",
+  "--use-fake-ui-for-media-stream",
+];
 try {
   await waitForServer();
-  browser = await chromium.launch({
-    args: [
-      "--autoplay-policy=no-user-gesture-required",
-      "--use-fake-device-for-media-stream",
-      "--use-fake-ui-for-media-stream",
-    ],
-  });
+  browser = await chromium.launch({ args: browserArgs });
   const pages: Array<Page> = [await createAndJoin(browser, "peer-0")];
   for (let i = 1; i < peers; i++) {
     pages.push(await join(browser, `peer-${i}`));
@@ -271,7 +297,7 @@ try {
     `ok: ${peers} peers exchanged audio and video, and a leave was seen by all\n`,
   );
 
-  const listener = await join(browser, "no-camera", false);
+  const listener = await join(browser, "no-camera", { camera: false });
   await listener.getByText("无法使用摄像头，别人只能听到你的声音").waitFor();
   await waitFor(
     "the peer without a camera to be heard with an initial in place of video",
@@ -296,6 +322,45 @@ try {
   }
   await listener.getByRole("button", { name: "离开" }).click();
   process.stderr.write("ok: a peer without a camera joined, was heard, and received everyone\n");
+
+  // Chromium with this policy sends no UDP at all, as behind a firewall that blocks it.
+  noUDP = await chromium.launch({
+    args: [...browserArgs, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+  });
+  const blocked = await join(noUDP, "tcp-only", { udp: false });
+  await waitFor(
+    "the peer without UDP to see and hear everyone, and be seen and heard",
+    async () => {
+      const own = await stats(blocked);
+      const seen = await Promise.all(
+        stay.map(async (page) => {
+          const s = await stats(page);
+          return s.videoTracks === want && s.audioTracks === want;
+        }),
+      );
+      return own.videoTracks === want && own.audioTracks === want && seen.every(Boolean);
+    },
+  );
+  const transports = await blocked.evaluate(async () => {
+    return Promise.all(
+      (window.stoaConnections ?? []).map(async (pc) => {
+        const report = await pc.getStats();
+        for (const entry of report.values()) {
+          if (entry.type === "candidate-pair" && entry.state === "succeeded" && entry.nominated) {
+            return report.get(entry.localCandidateId)?.protocol;
+          }
+        }
+        return "none";
+      }),
+    );
+  });
+  if (transports.length !== 2 || !transports.every((p) => p === "tcp")) {
+    throw new Error(
+      `the peer without UDP connected over ${JSON.stringify(transports)}, want tcp twice`,
+    );
+  }
+  await blocked.getByRole("button", { name: "离开" }).click();
+  process.stderr.write("ok: a peer that cannot use UDP exchanged audio and video over TCP\n");
 
   const [moderator, guest, ...others] = stay;
   if (moderator && guest) {
@@ -325,11 +390,12 @@ try {
 
     const files = moderator.locator(".recordings a[download]");
     // Chromium's fake screen capture has audio too, so each of the two shares is recorded, and
-    // so is the microphone of the peer that joined without a camera.
+    // so are the microphones of the peers that joined without a camera and without UDP.
     const names = async () => (await files.allTextContents()).toSorted();
     const expected = [
       ...Array.from({ length: peers }, (_, i) => `peer-${i}`),
       "no-camera",
+      "tcp-only",
       "peer-0 的屏幕声音",
       "peer-0 的屏幕声音",
     ].toSorted();
@@ -363,6 +429,7 @@ try {
   process.stderr.write(`${String(error)}\n`);
 } finally {
   await browser?.close();
+  await noUDP?.close();
   server.kill("SIGTERM");
   issuer.close();
   rmSync(data, { force: true, recursive: true });

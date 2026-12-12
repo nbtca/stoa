@@ -258,7 +258,22 @@ func TestRaisedHandIsSharedAndClearedOnLeave(t *testing.T) {
 // offer's source map, and sends a packet on each every 20 ms until ctx ends.
 func publishAudio(t *testing.T, ctx context.Context, ws *websocket.Conn, ids []string, sources map[string]string) {
 	t.Helper()
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	publishAudioWith(t, ctx, ws, ids, sources, webrtc.NewPeerConnection)
+}
+
+type newPC func(webrtc.Configuration) (*webrtc.PeerConnection, error)
+
+// tcpOnly makes peer connections that gather and accept only TCP candidates, like a
+// browser behind a firewall that blocks UDP.
+func tcpOnly(c webrtc.Configuration) (*webrtc.PeerConnection, error) {
+	se := webrtc.SettingEngine{}
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeTCP4})
+	return webrtc.NewAPI(webrtc.WithSettingEngine(se)).NewPeerConnection(c)
+}
+
+func publishAudioWith(t *testing.T, ctx context.Context, ws *websocket.Conn, ids []string, sources map[string]string, newPC newPC) {
+	t.Helper()
+	pc, err := newPC(webrtc.Configuration{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +323,12 @@ func publishAudio(t *testing.T, ctx context.Context, ws *websocket.Conn, ids []s
 // remote track whose first packet has arrived, by track ID and stream ID.
 func subscriber(t *testing.T, ctx context.Context, ws *websocket.Conn) <-chan [2]string {
 	t.Helper()
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	return subscriberWith(t, ctx, ws, webrtc.NewPeerConnection)
+}
+
+func subscriberWith(t *testing.T, ctx context.Context, ws *websocket.Conn, newPC newPC) <-chan [2]string {
+	t.Helper()
+	pc, err := newPC(webrtc.Configuration{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,6 +386,25 @@ func TestAudioPacketsReachSubscribers(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("subscriber received no audio packet within 10 s")
+	}
+}
+
+func TestMediaFlowsOverTCPWhenUDPIsBlocked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url := newTestServer(t)
+	a, joinedA := joinRoom(t, ctx, url, "a")
+	b, _ := joinRoom(t, ctx, url, "b")
+	got := subscriberWith(t, ctx, b, tcpOnly)
+	publishAudioWith(t, ctx, a, []string{"mic"}, nil, tcpOnly)
+
+	select {
+	case track := <-got:
+		if track != [2]string{"mic", joinedA.ID} {
+			t.Errorf("received track %v, want mic in stream %s", track, joinedA.ID)
+		}
+	case <-ctx.Done():
+		t.Fatal("TCP-only subscriber received no audio packet within 10 s")
 	}
 }
 

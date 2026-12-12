@@ -35,7 +35,7 @@ func main() {
 
 func run() (err error) {
 	httpAddr := flag.String("http", "127.0.0.1:8080", "`address` for HTTP and WebSocket signalling")
-	icePort := flag.Int("ice-port", 7881, "UDP `port` for all media traffic")
+	icePort := flag.Int("ice-port", 7881, "`port` for all media traffic, over UDP and, for clients that cannot use UDP, TCP")
 	publicIPs := flag.String("public-ip", "", "comma-separated public `addresses` to advertise when behind 1:1 NAT")
 	static := flag.String("static", "", "`directory` of the built web client to serve at /")
 	origin := flag.String("origin", "http://localhost:8080", "public `origin` people reach Stoa at, such as https://meet.m1ng.space")
