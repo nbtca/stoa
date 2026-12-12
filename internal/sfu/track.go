@@ -1,0 +1,148 @@
+package sfu
+
+import (
+	"errors"
+	"io"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
+)
+
+const keyframeInterval = 500 * time.Millisecond
+
+// Simulcast layers, lowest first. A publisher without simulcast sends only layer 0.
+const (
+	layerLow  = 0
+	layerHigh = 1
+	numLayers = 2
+)
+
+// ridLayer maps the rid of a simulcast encoding to its layer. The web client sends rids "l" and "h".
+func ridLayer(rid string) (int, bool) {
+	switch rid {
+	case "", "l":
+		return layerLow, true
+	case "h":
+		return layerHigh, true
+	}
+	return 0, false
+}
+
+// track is one published audio or video source, with up to numLayers simulcast encodings.
+// Each encoding is read on its own goroutine and fanned out to every subscriber.
+type track struct {
+	owner *participant
+	id    string
+	kind  webrtc.RTPCodecType
+	codec webrtc.RTPCodecCapability
+	pub   *webrtc.PeerConnection
+
+	mu     sync.RWMutex
+	layers [numLayers]*webrtc.TrackRemote
+	// downs is replaced, never modified, so readers can range over a snapshot without the lock.
+	downs []*downTrack
+
+	pli [numLayers]throttle
+}
+
+func (t *track) addLayer(layer int, remote *webrtc.TrackRemote) {
+	t.mu.Lock()
+	t.layers[layer] = remote
+	t.mu.Unlock()
+}
+
+func (t *track) addDown(d *downTrack) {
+	t.mu.Lock()
+	t.downs = append(t.downs[:len(t.downs):len(t.downs)], d)
+	t.mu.Unlock()
+}
+
+func (t *track) removeDown(d *downTrack) {
+	t.mu.Lock()
+	downs := make([]*downTrack, 0, len(t.downs))
+	for _, x := range t.downs {
+		if x != d {
+			downs = append(downs, x)
+		}
+	}
+	t.downs = downs
+	t.mu.Unlock()
+}
+
+// forward reads one encoding until it ends and writes each packet to every subscriber.
+func (t *track) forward(layer int, remote *webrtc.TrackRemote) {
+	buf := make([]byte, maxPayloadSize)
+	var pkt rtp.Packet
+	video := t.kind == webrtc.RTPCodecTypeVideo
+	for {
+		n, _, err := remote.Read(buf)
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				slog.Debug("track read ended", "peer", t.owner.id, "track", t.id, "layer", layer, "err", err)
+			}
+			return
+		}
+		if err := pkt.Unmarshal(buf[:n]); err != nil {
+			continue
+		}
+		var vp8 *vp8Descriptor
+		keyframe := false
+		if video {
+			d, kf, ok := parseVP8(pkt.Payload)
+			if !ok {
+				continue
+			}
+			vp8, keyframe = &d, kf
+		}
+		t.mu.RLock()
+		downs := t.downs
+		t.mu.RUnlock()
+		for _, d := range downs {
+			// A write fails only while the subscriber's connection is closing.
+			_ = d.write(layer, &pkt.Header, pkt.Payload, vp8, keyframe)
+		}
+	}
+}
+
+// requestKeyframe asks the publisher for a keyframe on one layer, at most once per keyframeInterval.
+func (t *track) requestKeyframe(layer int) {
+	if t.kind != webrtc.RTPCodecTypeVideo {
+		return
+	}
+	t.pli[layer].request(keyframeInterval, func() { t.sendPLI(layer) })
+}
+
+func (t *track) sendPLI(layer int) {
+	t.mu.RLock()
+	remote := t.layers[layer]
+	t.mu.RUnlock()
+	if remote == nil {
+		return
+	}
+	pli := &rtcp.PictureLossIndication{MediaSSRC: uint32(remote.SSRC())}
+	if err := t.pub.WriteRTCP([]rtcp.Packet{pli}); err != nil {
+		slog.Debug("send PLI", "peer", t.owner.id, "err", err)
+	}
+}
+
+// readFeedback drains RTCP from one subscriber's sender and relays keyframe requests
+// for the layer that subscriber is receiving or waiting for.
+func (t *track) readFeedback(d *downTrack, sender *webrtc.RTPSender) {
+	for {
+		pkts, _, err := sender.ReadRTCP()
+		if err != nil {
+			return
+		}
+		for _, pkt := range pkts {
+			switch pkt.(type) {
+			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+				layer, _ := d.layer()
+				t.requestKeyframe(layer)
+			}
+		}
+	}
+}

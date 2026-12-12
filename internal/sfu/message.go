@@ -9,14 +9,17 @@ import (
 
 // Message is the signalling envelope exchanged over the WebSocket in both directions.
 type Message struct {
-	Type   string     `json:"type"`
-	Room   string     `json:"room,omitempty"`
-	Name   string     `json:"name,omitempty"`
-	ID     string     `json:"id,omitempty"`
-	Target string     `json:"target,omitempty"`
-	SDP    string     `json:"sdp,omitempty"`
-	Peers  []PeerInfo `json:"peers,omitempty"`
-	Error  string     `json:"error,omitempty"`
+	Type   string `json:"type"`
+	Room   string `json:"room,omitempty"`
+	Name   string `json:"name,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Target string `json:"target,omitempty"`
+	SDP    string `json:"sdp,omitempty"`
+	// Track and Layer select a simulcast layer: Track is a track ID of the publisher named by ID.
+	Track string     `json:"track,omitempty"`
+	Layer *int       `json:"layer,omitempty"`
+	Peers []PeerInfo `json:"peers,omitempty"`
+	Error string     `json:"error,omitempty"`
 }
 
 // PeerInfo describes another participant in the room.
@@ -54,6 +57,10 @@ func parseClientMessage(data []byte) (Message, error) {
 	case "answer":
 		if m.Target != targetSub || m.SDP == "" {
 			return m, fmt.Errorf("answer needs target %q and an sdp", targetSub)
+		}
+	case "layer":
+		if m.ID == "" || m.Track == "" || m.Layer == nil || *m.Layer < 0 || *m.Layer >= numLayers {
+			return m, fmt.Errorf("layer needs id, track, and a layer from 0 to %d", numLayers-1)
 		}
 	default:
 		return m, fmt.Errorf("unknown message type %q", m.Type)

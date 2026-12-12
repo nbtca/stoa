@@ -38,16 +38,19 @@ type participant struct {
 	// closing is closed once the close handshake for a failure has finished.
 	closing chan struct{}
 
-	room    *Room
-	pub     *webrtc.PeerConnection
-	sub     *webrtc.PeerConnection
-	senders map[*forwardedTrack]*webrtc.RTPSender
+	room *Room
+	pub  *webrtc.PeerConnection
+	sub  *webrtc.PeerConnection
+	// published holds this participant's tracks by track ID, so later simulcast
+	// encodings join the track their first encoding created.
+	published map[string]*track
+	// subs holds what this participant receives, by source track.
+	subs map[*track]subscription
 	// negotiating is true from sending a subscriber offer until its answer arrives.
 	negotiating bool
 	// renegotiate records track changes made while an offer was outstanding.
 	renegotiate bool
 	closed      bool
-	tracks      int
 }
 
 func serveParticipant(readCtx context.Context, srv *Server, ws *websocket.Conn) {
@@ -55,14 +58,15 @@ func serveParticipant(readCtx context.Context, srv *Server, ws *websocket.Conn) 
 	// a close frame can go out. So reads use readCtx, and ending the session cancels only ctx.
 	ctx, cancel := context.WithCancel(readCtx)
 	p := &participant{
-		id:      rand.Text()[:12],
-		srv:     srv,
-		ws:      ws,
-		out:     make(chan []byte, 256),
-		cancel:  cancel,
-		q:       newQueue(),
-		senders: make(map[*forwardedTrack]*webrtc.RTPSender),
-		closing: make(chan struct{}),
+		id:        rand.Text()[:12],
+		srv:       srv,
+		ws:        ws,
+		out:       make(chan []byte, 256),
+		cancel:    cancel,
+		q:         newQueue(),
+		published: make(map[string]*track),
+		subs:      make(map[*track]subscription),
+		closing:   make(chan struct{}),
 	}
 	go p.q.run()
 	go p.writeLoop(ctx)
@@ -170,7 +174,15 @@ func (p *participant) handle(m Message) {
 		p.handleOffer(m.SDP)
 	case "answer":
 		p.handleAnswer(m.SDP)
+	case "layer":
+		p.setLayer(m.ID, m.Track, *m.Layer)
 	}
+}
+
+// subscription is one track this participant receives.
+type subscription struct {
+	down   *downTrack
+	sender *webrtc.RTPSender
 }
 
 func (p *participant) join(m Message) {
@@ -242,8 +254,10 @@ func (p *participant) handleAnswer(sdp string) {
 	}
 	p.negotiating = false
 	// A new subscriber cannot decode video until the next keyframe.
-	for ft := range p.senders {
-		ft.requestKeyframe()
+	for t, sub := range p.subs {
+		if layer, waiting := sub.down.layer(); waiting {
+			t.requestKeyframe(layer)
+		}
 	}
 	if p.renegotiate {
 		p.renegotiate = false
@@ -266,52 +280,82 @@ func (p *participant) onTrack(remote *webrtc.TrackRemote) {
 	if p.closed {
 		return
 	}
-	if p.tracks == maxTracks {
-		p.fail(fmt.Errorf("a participant can publish at most %d tracks", maxTracks))
+	layer, ok := ridLayer(remote.RID())
+	if !ok {
+		p.fail(fmt.Errorf("unknown simulcast rid %q", remote.RID()))
 		return
 	}
-	p.tracks++
-	local, err := webrtc.NewTrackLocalStaticRTP(remote.Codec().RTPCodecCapability, remote.ID(), p.id)
-	if err != nil {
-		p.fail(err)
-		return
+	t, existing := p.published[remote.ID()]
+	if !existing {
+		if len(p.published) == maxTracks {
+			p.fail(fmt.Errorf("a participant can publish at most %d tracks", maxTracks))
+			return
+		}
+		t = &track{
+			owner: p,
+			id:    remote.ID(),
+			kind:  remote.Kind(),
+			codec: remote.Codec().RTPCodecCapability,
+			pub:   p.pub,
+		}
+		p.published[t.id] = t
 	}
-	ft := &forwardedTrack{owner: p, remote: remote, local: local, pub: p.pub}
+	t.addLayer(layer, remote)
 	go func() {
-		ft.forward()
-		p.room.q.push(func() { p.room.unpublish(ft) })
+		t.forward(layer, remote)
+		if layer == layerLow {
+			p.room.q.push(func() { p.room.unpublish(t) })
+		}
 	}()
-	p.room.q.push(func() { p.room.publish(ft) })
+	if !existing {
+		p.room.q.push(func() { p.room.publish(t) })
+	}
 }
 
-func (p *participant) subscribe(ft *forwardedTrack) {
+func (p *participant) subscribe(t *track) {
 	if p.closed {
 		return
 	}
-	if _, ok := p.senders[ft]; ok {
+	if _, ok := p.subs[t]; ok {
 		return
 	}
-	sender, err := p.sub.AddTrack(ft.local)
+	// Start everyone on the low layer; the client asks for more once it knows the tile size.
+	d := newDownTrack(t.id, t.owner.id, t.codec, layerLow)
+	sender, err := p.sub.AddTrack(d)
 	if err != nil {
 		p.fail(err)
 		return
 	}
-	p.senders[ft] = sender
-	go ft.readFeedback(sender)
+	p.subs[t] = subscription{down: d, sender: sender}
+	t.addDown(d)
+	go t.readFeedback(d, sender)
 	p.offer()
 }
 
-func (p *participant) unsubscribe(ft *forwardedTrack) {
-	sender, ok := p.senders[ft]
+func (p *participant) unsubscribe(t *track) {
+	sub, ok := p.subs[t]
 	if !ok || p.closed {
 		return
 	}
-	delete(p.senders, ft)
-	if err := p.sub.RemoveTrack(sender); err != nil {
+	delete(p.subs, t)
+	t.removeDown(sub.down)
+	if err := p.sub.RemoveTrack(sub.sender); err != nil {
 		p.fail(err)
 		return
 	}
 	p.offer()
+}
+
+// setLayer switches the simulcast layer this participant receives for one track.
+// Unknown tracks are ignored, because the track may have ended while the request was in flight.
+func (p *participant) setLayer(owner, trackID string, layer int) {
+	for t, sub := range p.subs {
+		if t.owner.id == owner && t.id == trackID {
+			sub.down.setLayer(layer)
+			t.requestKeyframe(layer)
+			return
+		}
+	}
 }
 
 // offer sends a new subscriber offer, or defers it until the outstanding one is answered.

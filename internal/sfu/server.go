@@ -83,6 +83,10 @@ func newAPI(cfg Config, mux ice.UDPMux) (*webrtc.API, error) {
 		}
 	}
 
+	if err := webrtc.ConfigureSimulcastExtensionHeaders(m); err != nil {
+		return nil, fmt.Errorf("configure simulcast header extensions: %w", err)
+	}
+
 	ir := &interceptor.Registry{}
 	if err := webrtc.ConfigureNack(m, ir); err != nil {
 		return nil, fmt.Errorf("configure NACK: %w", err)
