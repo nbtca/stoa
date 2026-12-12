@@ -14,6 +14,8 @@ func TestParseClientMessageAccepts(t *testing.T) {
 		{"join with 64-character CJK name", `{"type":"join","room":"a","name":"` + strings.Repeat("名", 64) + `"}`},
 		{"publisher offer", `{"type":"offer","target":"pub","sdp":"v=0"}`},
 		{"subscriber answer", `{"type":"answer","target":"sub","sdp":"v=0"}`},
+		{"chat of 2000 CJK characters", `{"type":"chat","text":"` + strings.Repeat("字", 2000) + `"}`},
+		{"lowered hand", `{"type":"hand","hand":false}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -40,6 +42,10 @@ func TestParseClientMessageRejects(t *testing.T) {
 		{"offer to subscriber", `{"type":"offer","target":"sub","sdp":"v=0"}`},
 		{"answer to publisher", `{"type":"answer","target":"pub","sdp":"v=0"}`},
 		{"offer without sdp", `{"type":"offer","target":"pub"}`},
+		{"empty chat", `{"type":"chat","text":""}`},
+		{"whitespace chat", `{"type":"chat","text":" \n "}`},
+		{"chat of 2001 characters", `{"type":"chat","text":"` + strings.Repeat("字", 2001) + `"}`},
+		{"hand without state", `{"type":"hand"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

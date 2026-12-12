@@ -7,6 +7,7 @@ type Room struct {
 	q      *queue
 	peers  map[*participant]struct{}
 	tracks map[*participant][]*track
+	hands  map[*participant]struct{}
 }
 
 func newRoom(name string) *Room {
@@ -15,6 +16,7 @@ func newRoom(name string) *Room {
 		q:      newQueue(),
 		peers:  make(map[*participant]struct{}),
 		tracks: make(map[*participant][]*track),
+		hands:  make(map[*participant]struct{}),
 	}
 	go r.q.run()
 	return r
@@ -25,7 +27,8 @@ func (r *Room) stop() { r.q.close() }
 func (r *Room) join(p *participant) {
 	peers := make([]PeerInfo, 0, len(r.peers))
 	for other := range r.peers {
-		peers = append(peers, PeerInfo{ID: other.id, Name: other.name})
+		_, hand := r.hands[other]
+		peers = append(peers, PeerInfo{ID: other.id, Name: other.name, Hand: hand})
 		other.q.push(func() { other.send(Message{Type: "peer-joined", ID: p.id, Name: p.name}) })
 	}
 	r.peers[p] = struct{}{}
@@ -42,6 +45,7 @@ func (r *Room) leave(p *participant) {
 		return
 	}
 	delete(r.peers, p)
+	delete(r.hands, p)
 	for _, t := range r.tracks[p] {
 		r.broadcast(p, func(other *participant) { other.unsubscribe(t) })
 	}
@@ -66,6 +70,34 @@ func (r *Room) unpublish(t *track) {
 			return
 		}
 	}
+}
+
+// chat sends text from p to everyone in the room, p included, so all see one order.
+func (r *Room) chat(p *participant, text string) {
+	if _, ok := r.peers[p]; !ok {
+		return
+	}
+	r.broadcast(nil, func(other *participant) {
+		other.send(Message{Type: "chat", ID: p.id, Name: p.name, Text: text})
+	})
+}
+
+func (r *Room) setHand(p *participant, raised bool) {
+	if _, ok := r.peers[p]; !ok {
+		return
+	}
+	_, was := r.hands[p]
+	if was == raised {
+		return
+	}
+	if raised {
+		r.hands[p] = struct{}{}
+	} else {
+		delete(r.hands, p)
+	}
+	r.broadcast(nil, func(other *participant) {
+		other.send(Message{Type: "hand", ID: p.id, Hand: &raised})
+	})
 }
 
 func (r *Room) broadcast(except *participant, f func(*participant)) {

@@ -21,6 +21,10 @@ const (
 	maxTracks = 4
 	// maxCloseReason is the room left for a reason in a WebSocket close frame (RFC 6455 section 5.5).
 	maxCloseReason = 123
+	// chatBurst and chatInterval let a participant send 10 chat messages at once,
+	// then one per second, so one client cannot fill everyone's signalling queue.
+	chatBurst    = 10
+	chatInterval = time.Second
 )
 
 // participant is one WebSocket client with a publish and a subscribe peer connection.
@@ -51,6 +55,7 @@ type participant struct {
 	// renegotiate records track changes made while an offer was outstanding.
 	renegotiate bool
 	closed      bool
+	chatTokens  tokens
 }
 
 func serveParticipant(readCtx context.Context, srv *Server, ws *websocket.Conn) {
@@ -178,7 +183,33 @@ func (p *participant) handle(m Message) {
 		p.handleAnswer(m.SDP)
 	case "layer":
 		p.setLayer(m.ID, m.Track, *m.Layer)
+	case "chat":
+		p.chat(m.Text)
+	case "hand":
+		p.setHand(*m.Hand)
 	}
+}
+
+func (p *participant) chat(text string) {
+	if p.room == nil {
+		p.send(Message{Type: "error", Error: "join before sending chat"})
+		return
+	}
+	if !p.chatTokens.take(time.Now(), chatBurst, chatInterval) {
+		p.send(Message{Type: "error", Error: "chat messages are being sent too fast"})
+		return
+	}
+	room := p.room
+	room.q.push(func() { room.chat(p, text) })
+}
+
+func (p *participant) setHand(raised bool) {
+	if p.room == nil {
+		p.send(Message{Type: "error", Error: "join before raising a hand"})
+		return
+	}
+	room := p.room
+	room.q.push(func() { room.setHand(p, raised) })
 }
 
 // subscription is one track this participant receives.

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -19,13 +20,18 @@ type Message struct {
 	Track string     `json:"track,omitempty"`
 	Layer *int       `json:"layer,omitempty"`
 	Peers []PeerInfo `json:"peers,omitempty"`
-	Error string     `json:"error,omitempty"`
+	// Text is a chat message.
+	Text string `json:"text,omitempty"`
+	// Hand is whether the participant named by ID has a raised hand.
+	Hand  *bool  `json:"hand,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // PeerInfo describes another participant in the room.
 type PeerInfo struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	Hand bool   `json:"hand,omitempty"`
 }
 
 const (
@@ -33,6 +39,7 @@ const (
 	targetSub = "sub"
 
 	maxNameLen = 64
+	maxChatLen = 2000
 )
 
 var roomPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -61,6 +68,14 @@ func parseClientMessage(data []byte) (Message, error) {
 	case "layer":
 		if m.ID == "" || m.Track == "" || m.Layer == nil || *m.Layer < 0 || *m.Layer >= numLayers {
 			return m, fmt.Errorf("layer needs id, track, and a layer from 0 to %d", numLayers-1)
+		}
+	case "chat":
+		if strings.TrimSpace(m.Text) == "" || utf8.RuneCountInString(m.Text) > maxChatLen {
+			return m, fmt.Errorf("chat text must be 1 to %d characters", maxChatLen)
+		}
+	case "hand":
+		if m.Hand == nil {
+			return m, fmt.Errorf("hand needs a hand field")
 		}
 	default:
 		return m, fmt.Errorf("unknown message type %q", m.Type)

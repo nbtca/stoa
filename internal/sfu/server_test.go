@@ -162,3 +162,84 @@ func TestTooManyTracksEndsSession(t *testing.T) {
 		return
 	}
 }
+
+func joinRoom(t *testing.T, ctx context.Context, url, name string) (*websocket.Conn, Message) {
+	t.Helper()
+	ws := dial(t, ctx, url)
+	write(t, ctx, ws, Message{Type: "join", Room: "r", Name: name})
+	m := read(t, ctx, ws)
+	if m.Type != "joined" {
+		t.Fatalf("%s: first message type = %q, want joined", name, m.Type)
+	}
+	return ws, m
+}
+
+func readType(t *testing.T, ctx context.Context, ws *websocket.Conn, typ string) Message {
+	t.Helper()
+	for {
+		if m := read(t, ctx, ws); m.Type == typ {
+			return m
+		}
+	}
+}
+
+func TestChatReachesEveryoneInRoom(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := newTestServer(t)
+	a, joinedA := joinRoom(t, ctx, url, "a")
+	b, _ := joinRoom(t, ctx, url, "b")
+
+	write(t, ctx, a, Message{Type: "chat", Text: "你好"})
+	for name, ws := range map[string]*websocket.Conn{"sender": a, "other": b} {
+		m := readType(t, ctx, ws, "chat")
+		if m.ID != joinedA.ID || m.Name != "a" || m.Text != "你好" {
+			t.Errorf("%s got chat %+v, want id %s, name a, text 你好", name, m, joinedA.ID)
+		}
+	}
+}
+
+func TestChatFloodIsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a, _ := joinRoom(t, ctx, newTestServer(t), "a")
+	for range chatBurst + 1 {
+		write(t, ctx, a, Message{Type: "chat", Text: "x"})
+	}
+	for range chatBurst {
+		if m := read(t, ctx, a); m.Type != "chat" {
+			t.Fatalf("message within the burst: type = %q, want chat", m.Type)
+		}
+	}
+	if m := read(t, ctx, a); m.Type != "error" || !strings.Contains(m.Error, "too fast") {
+		t.Errorf("message over the burst: got %+v, want a too-fast error", m)
+	}
+}
+
+func TestRaisedHandIsSharedAndClearedOnLeave(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := newTestServer(t)
+	a, joinedA := joinRoom(t, ctx, url, "a")
+	raised := true
+	write(t, ctx, a, Message{Type: "hand", Hand: &raised})
+	if m := readType(t, ctx, a, "hand"); m.ID != joinedA.ID || m.Hand == nil || !*m.Hand {
+		t.Fatalf("raise: got %+v, want hand true for %s", m, joinedA.ID)
+	}
+
+	b, joinedB := joinRoom(t, ctx, url, "b")
+	if len(joinedB.Peers) != 1 || !joinedB.Peers[0].Hand {
+		t.Fatalf("late joiner peers = %+v, want a with a raised hand", joinedB.Peers)
+	}
+
+	if err := a.Close(websocket.StatusNormalClosure, ""); err != nil {
+		t.Fatal(err)
+	}
+	readType(t, ctx, b, "peer-left")
+	_, joinedC := joinRoom(t, ctx, url, "c")
+	for _, p := range joinedC.Peers {
+		if p.Hand {
+			t.Errorf("after a left, peer %+v still has a raised hand", p)
+		}
+	}
+}
