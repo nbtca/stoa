@@ -243,3 +243,118 @@ func TestRaisedHandIsSharedAndClearedOnLeave(t *testing.T) {
 		}
 	}
 }
+
+// publishAudio offers one Opus track per ID from a new pion client and sends a packet
+// on each every 20 ms until ctx ends.
+func publishAudio(t *testing.T, ctx context.Context, ws *websocket.Conn, ids []string) {
+	t.Helper()
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	var tracks []*webrtc.TrackLocalStaticRTP
+	for _, id := range ids {
+		track, err := webrtc.NewTrackLocalStaticRTP(
+			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2},
+			id, "stream",
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pc.AddTrack(track); err != nil {
+			t.Fatal(err)
+		}
+		tracks = append(tracks, track)
+	}
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := webrtc.GatheringCompletePromise(pc)
+	if err := pc.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	write(t, ctx, ws, Message{Type: "offer", Target: targetPub, SDP: pc.LocalDescription().SDP})
+	answer := readType(t, ctx, ws, "answer")
+	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer.SDP}); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		pkt := &rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 111}, Payload: []byte{0xf8, 0xff, 0xfe}}
+		for ctx.Err() == nil {
+			for _, track := range tracks {
+				_ = track.WriteRTP(pkt)
+			}
+			pkt.SequenceNumber++
+			pkt.Timestamp += 960
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+}
+
+// subscriber answers every subscriber offer on ws from a pion client and reports each
+// remote track whose first packet has arrived, by track ID and stream ID.
+func subscriber(t *testing.T, ctx context.Context, ws *websocket.Conn) <-chan [2]string {
+	t.Helper()
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	got := make(chan [2]string, 8)
+	pc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		if _, _, err := remote.ReadRTP(); err == nil {
+			got <- [2]string{remote.ID(), remote.StreamID()}
+		}
+	})
+	go func() {
+		for {
+			_, data, err := ws.Read(ctx)
+			if err != nil {
+				return
+			}
+			var m Message
+			if json.Unmarshal(data, &m) != nil || m.Type != "offer" {
+				continue
+			}
+			if pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: m.SDP}) != nil {
+				return
+			}
+			answer, err := pc.CreateAnswer(nil)
+			if err != nil {
+				return
+			}
+			done := webrtc.GatheringCompletePromise(pc)
+			if pc.SetLocalDescription(answer) != nil {
+				return
+			}
+			<-done
+			data, _ = json.Marshal(Message{Type: "answer", Target: targetSub, SDP: pc.LocalDescription().SDP})
+			if ws.Write(ctx, websocket.MessageText, data) != nil {
+				return
+			}
+		}
+	}()
+	return got
+}
+
+func TestAudioPacketsReachSubscribers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url := newTestServer(t)
+	a, joinedA := joinRoom(t, ctx, url, "a")
+	b, _ := joinRoom(t, ctx, url, "b")
+	got := subscriber(t, ctx, b)
+	publishAudio(t, ctx, a, []string{"mic"})
+
+	select {
+	case track := <-got:
+		if track != [2]string{"mic", joinedA.ID} {
+			t.Errorf("received track %v, want mic in stream %s", track, joinedA.ID)
+		}
+	case <-ctx.Done():
+		t.Fatal("subscriber received no audio packet within 10 s")
+	}
+}

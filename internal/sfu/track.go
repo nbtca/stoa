@@ -90,7 +90,8 @@ func (t *track) forward(layer int, remote *webrtc.TrackRemote) {
 			continue
 		}
 		var vp8 *vp8Descriptor
-		keyframe := false
+		// Every audio packet decodes on its own, so a subscriber can start at any of them.
+		keyframe := !video
 		if video {
 			d, kf, ok := parseVP8(pkt.Payload)
 			if !ok {

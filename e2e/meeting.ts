@@ -46,22 +46,35 @@ async function waitFor(what: string, check: () => Promise<boolean>) {
 
 type Stats = { audioTracks: number; tiles: number; videoTracks: number };
 
-// Reads inbound RTP counters from every remote <video> element's peer connection.
+// Counts remote tiles, those showing decoded video, and those playing sound. Chromium's
+// fake microphone beeps once a second, so sound is sampled for 1.2 s.
 async function stats(page: Page): Promise<Stats> {
-  return page.evaluate(() => {
+  return page.evaluate(async () => {
     const videos = [...document.querySelectorAll<HTMLVideoElement>(".tile video")].slice(1);
-    let videoTracks = 0;
-    let audioTracks = 0;
-    for (const video of videos) {
-      const stream = video.srcObject as MediaStream | null;
-      if (stream && video.videoWidth > 0) {
-        videoTracks += 1;
-      }
-      if (stream?.getAudioTracks().some((t) => t.readyState === "live")) {
-        audioTracks += 1;
-      }
-    }
-    return { audioTracks, tiles: videos.length, videoTracks };
+    const context = new AudioContext();
+    const heard = await Promise.all(
+      videos.map(async (video) => {
+        const stream = video.srcObject as MediaStream | null;
+        if (!stream || stream.getAudioTracks().length === 0) {
+          return false;
+        }
+        const analyser = context.createAnalyser();
+        context.createMediaStreamSource(stream).connect(analyser);
+        const samples = new Float32Array(analyser.fftSize);
+        const deadline = performance.now() + 1200;
+        while (performance.now() < deadline) {
+          analyser.getFloatTimeDomainData(samples);
+          if (samples.some((x) => Math.abs(x) > 0.01)) {
+            return true;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        return false;
+      }),
+    );
+    await context.close();
+    const videoTracks = videos.filter((v) => v.srcObject && v.videoWidth > 0).length;
+    return { audioTracks: heard.filter(Boolean).length, tiles: videos.length, videoTracks };
   });
 }
 
@@ -81,7 +94,11 @@ let browser: Browser | null = null;
 try {
   await waitForServer();
   browser = await chromium.launch({
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
+    args: [
+      "--autoplay-policy=no-user-gesture-required",
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+    ],
   });
   const pages: Array<Page> = [];
   for (let i = 0; i < peers; i++) {
