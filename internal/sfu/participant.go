@@ -274,7 +274,7 @@ func (p *participant) join(m Message) {
 	if access.Name != "" {
 		p.name = access.Name
 	}
-	p.room = p.srv.acquire(m.Room)
+	p.room = p.srv.acquire(m.Room, access.Recording)
 	p.room.q.push(func() { p.room.join(p) })
 }
 
@@ -379,8 +379,29 @@ func (p *participant) onTrack(remote *webrtc.TrackRemote) {
 		p.published[t.id] = t
 	}
 	t.addLayer(layer, remote)
+	var sink Sink
+	if !existing && t.kind == webrtc.RTPCodecTypeAudio && p.room.recording && p.srv.record != nil {
+		var err error
+		sink, err = p.srv.record(TrackInfo{
+			Room:    p.room.name,
+			Meeting: p.room.meeting,
+			Track:   t.id,
+			Source:  t.source,
+			User:    p.access.User,
+			Name:    p.name,
+		})
+		if err != nil {
+			// A recording that cannot start must not stop the meeting.
+			slog.Error("start recording", "room", p.room.name, "peer", p.id, "err", err)
+		}
+	}
 	go func() {
-		t.forward(layer, remote)
+		t.forward(layer, remote, sink)
+		if sink != nil {
+			if err := sink.Close(); err != nil {
+				slog.Error("finish recording", "room", p.room.name, "peer", p.id, "err", err)
+			}
+		}
 		if layer == layerLow {
 			p.q.push(func() { delete(p.published, t.id) })
 			p.room.q.push(func() { p.room.unpublish(t) })

@@ -110,8 +110,9 @@ func (t *track) removeDown(d *downTrack) {
 	t.mu.Unlock()
 }
 
-// forward reads one encoding until it ends and writes each packet to every subscriber.
-func (t *track) forward(layer int, remote *webrtc.TrackRemote) {
+// forward reads one encoding until it ends and writes each packet to every subscriber,
+// and to sink when it is not nil.
+func (t *track) forward(layer int, remote *webrtc.TrackRemote, sink Sink) {
 	buf := make([]byte, maxPayloadSize)
 	var pkt rtp.Packet
 	video := t.kind == webrtc.RTPCodecTypeVideo
@@ -141,6 +142,9 @@ func (t *track) forward(layer int, remote *webrtc.TrackRemote) {
 		t.mu.RLock()
 		downs := t.downs
 		t.mu.RUnlock()
+		if ok && sink != nil {
+			sink.Write(pkt.SequenceNumber, pkt.Timestamp, pkt.Payload)
+		}
 		if !ok {
 			// Padding-only packets probe bandwidth and carry no media.
 			for _, d := range downs {

@@ -1,22 +1,34 @@
 package sfu
 
-// Room is the set of participants that see and hear each other.
-// All of its state belongs to the goroutine draining q.
+import (
+	"crypto/rand"
+	"strings"
+	"time"
+)
+
+// Room is the set of participants that see and hear each other. A Room lives from the
+// first participant joining to the last one leaving, which is one meeting.
+// All of its state after q belongs to the goroutine draining q.
 type Room struct {
-	name   string
-	q      *queue
-	peers  map[*participant]struct{}
-	tracks map[*participant][]*track
-	hands  map[*participant]struct{}
+	name string
+	// meeting and recording never change after newRoom.
+	meeting   string
+	recording bool
+	q         *queue
+	peers     map[*participant]struct{}
+	tracks    map[*participant][]*track
+	hands     map[*participant]struct{}
 }
 
-func newRoom(name string) *Room {
+func newRoom(name string, recording bool) *Room {
 	r := &Room{
-		name:   name,
-		q:      newQueue(),
-		peers:  make(map[*participant]struct{}),
-		tracks: make(map[*participant][]*track),
-		hands:  make(map[*participant]struct{}),
+		name:      name,
+		meeting:   time.Now().UTC().Format("20060102T150405Z") + "-" + strings.ToLower(rand.Text()[:4]),
+		recording: recording,
+		q:         newQueue(),
+		peers:     make(map[*participant]struct{}),
+		tracks:    make(map[*participant][]*track),
+		hands:     make(map[*participant]struct{}),
 	}
 	go r.q.run()
 	return r
@@ -37,7 +49,9 @@ func (r *Room) join(p *participant) {
 		other.q.push(func() { other.send(Message{Type: "peer-joined", ID: p.id, Name: p.name, Peer: &self}) })
 	}
 	r.peers[p] = struct{}{}
-	p.q.push(func() { p.send(Message{Type: "joined", ID: p.id, Room: r.name, Peers: peers, Self: &self}) })
+	p.q.push(func() {
+		p.send(Message{Type: "joined", ID: p.id, Room: r.name, Peers: peers, Self: &self, Recording: r.recording})
+	})
 	for _, ts := range r.tracks {
 		for _, t := range ts {
 			p.q.push(func() { p.subscribe(t) })

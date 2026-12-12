@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -582,5 +583,91 @@ func TestCrossSiteWebSocketIsRefused(t *testing.T) {
 	}
 	if res == nil || res.StatusCode != http.StatusForbidden {
 		t.Errorf("dial from another origin: response %v, want 403", res)
+	}
+}
+
+// fakeSink counts the packets a recorded track receives.
+type fakeSink struct {
+	info    TrackInfo
+	packets atomic.Int64
+	closed  atomic.Bool
+}
+
+func (s *fakeSink) Write(uint16, uint32, []byte) { s.packets.Add(1) }
+func (s *fakeSink) Close() error                 { s.closed.Store(true); return nil }
+
+func newRecordingServer(t *testing.T, recording bool) (string, chan *fakeSink) {
+	t.Helper()
+	sinks := make(chan *fakeSink, 8)
+	srv, err := NewServer(Config{
+		Admit: func(*http.Request, string) (Admission, error) { return Admission{Recording: recording}, nil },
+		Record: func(info TrackInfo) (Sink, error) {
+			s := &fakeSink{info: info}
+			sinks <- s
+			return s, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(srv)
+	t.Cleanup(func() {
+		hs.Close()
+		_ = srv.Close()
+	})
+	return "ws" + strings.TrimPrefix(hs.URL, "http"), sinks
+}
+
+func TestRecordingRoomRecordsEachAudioTrack(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url, sinks := newRecordingServer(t, true)
+	a, joined := joinRoom(t, ctx, url, "a")
+	if !joined.Recording {
+		t.Error("joined message does not say the room is recording")
+	}
+	publishAudio(t, ctx, a, []string{"mic"}, nil)
+	var s *fakeSink
+	select {
+	case s = <-sinks:
+	case <-ctx.Done():
+		t.Fatal("no recording started for the microphone")
+	}
+	if s.info.Room != "r" || s.info.Track != "mic" || s.info.Source != sourceMicrophone || s.info.Name != "a" || s.info.Meeting == "" {
+		t.Errorf("recorded track info = %+v, want room r, track mic, microphone, name a, and a meeting ID", s.info)
+	}
+	for s.packets.Load() < 10 {
+		if ctx.Err() != nil {
+			t.Fatalf("recording got %d packets, want at least 10", s.packets.Load())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := a.Close(websocket.StatusNormalClosure, ""); err != nil {
+		t.Fatal(err)
+	}
+	for !s.closed.Load() {
+		if ctx.Err() != nil {
+			t.Fatal("recording was not closed after the publisher left")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRoomWithoutRecordingRecordsNothing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url, sinks := newRecordingServer(t, false)
+	a, joined := joinRoom(t, ctx, url, "a")
+	if joined.Recording {
+		t.Error("joined message says recording in a room that does not record")
+	}
+	b, _ := joinRoom(t, ctx, url, "b")
+	got := subscriber(t, ctx, b)
+	publishAudio(t, ctx, a, []string{"mic"}, nil)
+	<-got
+	select {
+	case s := <-sinks:
+		t.Errorf("recording started for %+v in a room that does not record", s.info)
+	default:
 	}
 }

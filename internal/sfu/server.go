@@ -23,6 +23,29 @@ type Config struct {
 	PublicIPs []string
 	// Admit decides who may join a room. Nil admits everyone to every room as a guest.
 	Admit func(r *http.Request, room string) (Admission, error)
+	// Record starts recording one audio track of a meeting in a room whose Admission set
+	// Recording. Nil records nothing.
+	Record func(TrackInfo) (Sink, error)
+}
+
+// TrackInfo describes a published audio track to the recorder.
+type TrackInfo struct {
+	Room string
+	// Meeting identifies one meeting in the room: it starts when the first person joins
+	// and ends when the last one leaves. It is safe to use as a file name.
+	Meeting string
+	Track   string
+	Source  string
+	// User is the m1ngsama ID subject of the publisher, empty for a guest.
+	User string
+	Name string
+}
+
+// Sink receives the RTP packets of one recorded track. Write must not block, and must
+// copy payload if it keeps it. Close is called once, after the last Write.
+type Sink interface {
+	Write(seq uint16, ts uint32, payload []byte)
+	Close() error
 }
 
 // Admission is what a participant may do in the room it joins.
@@ -33,6 +56,9 @@ type Admission struct {
 	Name string
 	// Moderator lets the participant mute and remove others and end the meeting.
 	Moderator bool
+	// Recording is whether the room records its meetings. It takes effect when a meeting
+	// starts, so changing it mid-meeting applies from the next one.
+	Recording bool
 }
 
 // ErrNoRoom is what Admit returns for a room that was never created.
@@ -50,6 +76,7 @@ type Server struct {
 	rooms   map[string]*Room
 	members map[*Room]int
 	admit   func(r *http.Request, room string) (Admission, error)
+	record  func(TrackInfo) (Sink, error)
 }
 
 // NewServer listens on cfg.ICEPort and returns a server ready to accept connections.
@@ -77,6 +104,7 @@ func NewServer(cfg Config) (*Server, error) {
 		rooms:   make(map[string]*Room),
 		members: make(map[*Room]int),
 		admit:   cfg.Admit,
+		record:  cfg.Record,
 	}, nil
 }
 
@@ -170,12 +198,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	serveParticipant(r.Context(), s, conn, admit)
 }
 
-func (s *Server) acquire(name string) *Room {
+func (s *Server) acquire(name string, recording bool) *Room {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, ok := s.rooms[name]
 	if !ok {
-		r = newRoom(name)
+		r = newRoom(name, recording)
 		s.rooms[name] = r
 	}
 	s.members[r]++

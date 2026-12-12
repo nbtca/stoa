@@ -27,6 +27,8 @@ type Message struct {
 	Self *PeerInfo `json:"self,omitempty"`
 	// Peer describes the participant in a peer-joined message.
 	Peer *PeerInfo `json:"peer,omitempty"`
+	// Recording is true in a joined message when the room records audio.
+	Recording bool `json:"recording,omitempty"`
 	// Text is a chat message.
 	Text string `json:"text,omitempty"`
 	// Hand is whether the participant named by ID has a raised hand.
