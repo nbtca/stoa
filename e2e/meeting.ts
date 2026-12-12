@@ -110,6 +110,48 @@ function screenWidths(page: Page): Promise<Array<number>> {
   );
 }
 
+// Video RTP stats of one direction, for diagnosing a stalled stream.
+function rtpStats(page: Page, type: string) {
+  return page.evaluate(async (want) => {
+    const rows = [];
+    for (const pc of window.stoaConnections ?? []) {
+      for (const e of (await pc.getStats()).values()) {
+        if (e.type === want && e.kind === "video") {
+          const {
+            framesDecoded,
+            framesEncoded,
+            keyFramesDecoded,
+            keyFramesEncoded,
+            packetsReceived,
+            packetsSent,
+            pliCount,
+            rid,
+            ssrc,
+            frameWidth,
+            qualityLimitationReason,
+            active,
+          } = e;
+          rows.push({
+            active,
+            frameWidth,
+            framesDecoded,
+            framesEncoded,
+            keyFramesDecoded,
+            keyFramesEncoded,
+            packetsReceived,
+            packetsSent,
+            pliCount,
+            qualityLimitationReason,
+            rid,
+            ssrc,
+          });
+        }
+      }
+    }
+    return rows;
+  }, type);
+}
+
 async function newPage(browser: Browser, name: string): Promise<Page> {
   const context = await browser.newContext({ permissions: ["camera", "microphone"] });
   await context.addCookies([
@@ -136,7 +178,7 @@ async function createAndJoin(browser: Browser, name: string): Promise<Page> {
   return page;
 }
 
-type JoinOptions = { camera?: boolean; origin?: string; udp?: boolean };
+type JoinOptions = { camera?: boolean; origin?: string };
 
 declare global {
   interface Window {
@@ -147,23 +189,21 @@ declare global {
 async function join(
   browser: Browser,
   name: string,
-  { camera = true, origin = base, udp = true }: JoinOptions = {},
+  { camera = true, origin = base }: JoinOptions = {},
 ): Promise<Page> {
   const page = await newPage(browser, name);
-  if (!udp) {
-    // Keeps each peer connection so the test can read which transport it chose.
-    await page.addInitScript(() => {
-      const Original = RTCPeerConnection;
-      const connections: Array<RTCPeerConnection> = [];
-      Object.assign(window, { stoaConnections: connections });
-      window.RTCPeerConnection = class extends Original {
-        constructor(config?: RTCConfiguration) {
-          super(config);
-          connections.push(this);
-        }
-      };
-    });
-  }
+  // Keeps each peer connection so the test can read its stats.
+  await page.addInitScript(() => {
+    const Original = RTCPeerConnection;
+    const connections: Array<RTCPeerConnection> = [];
+    Object.assign(window, { stoaConnections: connections });
+    window.RTCPeerConnection = class extends Original {
+      constructor(config?: RTCConfiguration) {
+        super(config);
+        connections.push(this);
+      }
+    };
+  });
   if (!camera) {
     await page.addInitScript(() => {
       const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -422,6 +462,12 @@ try {
           })),
         );
         process.stderr.write(`frames from ${start}: ${JSON.stringify(tiles)}\n`);
+        process.stderr.write(
+          `viewer inbound: ${JSON.stringify(await rtpStats(viewer, "inbound-rtp"))}\n`,
+        );
+        process.stderr.write(
+          `switcher outbound: ${JSON.stringify(await rtpStats(switcher, "outbound-rtp"))}\n`,
+        );
         throw error;
       }
     }
@@ -486,7 +532,7 @@ try {
   noUDP = await chromium.launch({
     args: [...browserArgs, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
   });
-  const blocked = await join(noUDP, "tcp-only", { udp: false });
+  const blocked = await join(noUDP, "tcp-only");
   await waitFor(
     "the peer without UDP to see and hear everyone, and be seen and heard",
     async () => {
