@@ -53,9 +53,9 @@ export class Session {
         this.#fail(String(error)),
       );
     };
-    this.#ws.onclose = () => {
+    this.#ws.onclose = ({ reason }) => {
       if (this.state.value !== "closed") {
-        this.#fail("与服务器的连接已断开");
+        this.#fail(reason ? `服务器结束了会话：${reason}` : "与服务器的连接已断开");
       }
     };
   }
