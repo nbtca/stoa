@@ -56,6 +56,7 @@ type ServerMessage =
       self: PeerInfo;
       peers?: Array<PeerInfo>;
       recording?: boolean;
+      resume: string;
     }
   | { type: "peer-joined"; id: string; name: string; peer: PeerInfo }
   | { type: "mute"; id: string; name: string }
@@ -67,7 +68,7 @@ type ServerMessage =
   | { type: "error"; error: string };
 
 type ClientMessage =
-  | { type: "join"; room: string; name: string }
+  | { type: "join"; room: string; name: string; resume: string }
   | { type: "offer"; target: "pub"; sdp: string; sources: Record<string, Source> }
   | { type: "answer"; target: "sub"; sdp: string }
   | { type: "layer"; id: string; track: string; layer: Layer }
@@ -96,7 +97,10 @@ function peer(info: PeerInfo): Peer {
   };
 }
 
-export type SessionState = "connecting" | "joined" | "closed";
+export type SessionState = "connecting" | "joined" | "reconnecting" | "closed";
+
+// How long a session keeps trying to rejoin after its connection drops.
+const reconnectFor = 60_000;
 
 /** One meeting connection: a WebSocket for signalling, plus a publish and a subscribe peer connection. */
 export class Session {
@@ -119,9 +123,18 @@ export class Session {
   #id = "";
   #chatSeq = 0;
 
-  #ws: WebSocket;
-  #pub = new RTCPeerConnection();
-  #sub = new RTCPeerConnection();
+  #room: string;
+  #name: string;
+  #ws!: WebSocket;
+  #pub!: RTCPeerConnection;
+  #sub!: RTCPeerConnection;
+  // Presented when rejoining after a lost connection, so the server drops the old session.
+  #resume = "";
+  // Events from connections replaced by a reconnect carry an older generation and are ignored.
+  #generation = 0;
+  #retries = 0;
+  #retryTimer: ReturnType<typeof setTimeout> | undefined;
+  #lostAt = 0;
   #sources = new Map<string, Source>();
   // The layer each peer's camera tile needs, kept until the peer's video track exists.
   #layers = new Map<string, Layer>();
@@ -132,19 +145,40 @@ export class Session {
 
   constructor(room: string, name: string, local: MediaStream) {
     this.#local = local;
+    this.#room = room;
+    this.#name = name;
     this.mic = signal(local.getAudioTracks().length > 0);
     this.camera = signal(local.getVideoTracks().length > 0);
     for (const track of local.getTracks()) {
-      const init: RTCRtpTransceiverInit = { direction: "sendonly", streams: [local] };
+      this.#sources.set(track.id, track.kind === "video" ? "camera" : "microphone");
+    }
+    this.#connect();
+  }
+
+  #connect() {
+    const generation = ++this.#generation;
+    const current = () => generation === this.#generation;
+    this.#offering = false;
+    this.#reoffer = false;
+    this.#pub = new RTCPeerConnection();
+    this.#sub = new RTCPeerConnection();
+    for (const track of this.#local.getTracks()) {
+      const init: RTCRtpTransceiverInit = { direction: "sendonly", streams: [this.#local] };
       if (track.kind === "video" && simulcast) {
         init.sendEncodings = cameraEncodings;
       }
-      this.#sources.set(track.id, track.kind === "video" ? "camera" : "microphone");
       this.#pub.addTransceiver(track, init);
+    }
+    this.#screenSenders = [];
+    const screen = this.screen.value;
+    if (screen) {
+      for (const track of screen.getTracks()) {
+        this.#addScreenTrack(track, screen);
+      }
     }
     this.#sub.ontrack = ({ streams }) => {
       const stream = streams[0];
-      if (!stream) {
+      if (!stream || !current()) {
         return;
       }
       if (!stream.id.endsWith(screenSuffix)) {
@@ -164,8 +198,8 @@ export class Session {
     };
     for (const pc of [this.#pub, this.#sub]) {
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "failed") {
-          this.#fail("媒体连接中断");
+        if (pc.connectionState === "failed" && current()) {
+          this.#lost();
         }
       };
     }
@@ -173,29 +207,66 @@ export class Session {
     const url = new URL("/ws", location.href);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     this.#ws = new WebSocket(url);
-    this.#ws.onopen = () => this.#send({ type: "join", room, name });
+    this.#ws.onopen = () =>
+      this.#send({ type: "join", room: this.#room, name: this.#name, resume: this.#resume });
     this.#ws.onmessage = (event) => {
+      if (!current()) {
+        return;
+      }
       this.#handle(JSON.parse(String(event.data)) as ServerMessage).catch((error: unknown) =>
         this.#fail(String(error)),
       );
     };
     this.#ws.onclose = ({ reason }) => {
-      if (this.state.value !== "closed") {
-        const known = closeReasons.get(reason);
-        this.#fail(known ?? (reason ? `服务器结束了会话：${reason}` : "与服务器的连接已断开"));
+      if (!current() || this.state.value === "closed") {
+        return;
+      }
+      const known = closeReasons.get(reason);
+      if (known) {
+        this.#fail(known);
+      } else if (reason) {
+        this.#fail(`服务器结束了会话：${reason}`);
+      } else {
+        this.#lost();
       }
     };
   }
 
+  #disconnect() {
+    this.#generation++;
+    this.#ws.close();
+    this.#pub.close();
+    this.#sub.close();
+  }
+
+  // The connection dropped without the server ending the session, as when the network
+  // changes. Rejoin with the resume secret, waiting longer after each failed attempt.
+  #lost() {
+    if (this.state.value === "closed") {
+      return;
+    }
+    if (this.state.value !== "reconnecting") {
+      this.#lostAt = Date.now();
+      this.#retries = 0;
+    }
+    this.#disconnect();
+    if (Date.now() - this.#lostAt > reconnectFor) {
+      this.#fail("与服务器的连接已断开");
+      return;
+    }
+    this.state.value = "reconnecting";
+    const delay = Math.min(500 * 2 ** this.#retries++, 8000);
+    this.#retryTimer = setTimeout(() => this.#connect(), delay);
+  }
+
   close() {
     this.state.value = "closed";
+    clearTimeout(this.#retryTimer);
     for (const track of this.screen.value?.getTracks() ?? []) {
       track.stop();
     }
     this.screen.value = null;
-    this.#ws.close();
-    this.#pub.close();
-    this.#sub.close();
+    this.#disconnect();
   }
 
   #fail(message: string) {
@@ -235,15 +306,19 @@ export class Session {
         track.contentHint = "detail";
       }
       this.#sources.set(track.id, track.kind === "video" ? "screen" : "screen-audio");
-      const { sender } = this.#pub.addTransceiver(track, {
-        direction: "sendonly",
-        streams: [stream],
-      });
-      this.#screenSenders.push(sender);
+      this.#addScreenTrack(track, stream);
       // The browser's own "stop sharing" control ends the track.
       track.addEventListener("ended", () => this.stopScreen(), { once: true });
     }
     this.#offer();
+  }
+
+  #addScreenTrack(track: MediaStreamTrack, stream: MediaStream) {
+    const { sender } = this.#pub.addTransceiver(track, {
+      direction: "sendonly",
+      streams: [stream],
+    });
+    this.#screenSenders.push(sender);
   }
 
   stopScreen() {
@@ -252,8 +327,10 @@ export class Session {
       return;
     }
     this.screen.value = null;
-    for (const sender of this.#screenSenders) {
-      this.#pub.removeTrack(sender);
+    if (this.#pub.signalingState !== "closed") {
+      for (const sender of this.#screenSenders) {
+        this.#pub.removeTrack(sender);
+      }
     }
     this.#screenSenders = [];
     for (const track of stream.getTracks()) {
@@ -264,6 +341,10 @@ export class Session {
   }
 
   #offer() {
+    // A reconnect publishes whatever is shared at that point.
+    if (this.state.value !== "joined") {
+      return;
+    }
     if (this.#offering) {
       this.#reoffer = true;
       return;
@@ -323,8 +404,11 @@ export class Session {
     this.#send({ type: "hand", hand: raised });
   }
 
+  // Messages sent while reconnecting are dropped; the controls that send them are disabled then.
   #send(message: ClientMessage) {
-    this.#ws.send(JSON.stringify(message));
+    if (this.#ws.readyState === WebSocket.OPEN) {
+      this.#ws.send(JSON.stringify(message));
+    }
   }
 
   #updatePeer(id: string, change: (peer: Peer) => Peer) {
@@ -342,12 +426,18 @@ export class Session {
           peers.set(info.id, peer(info));
         }
         this.#id = message.id;
+        this.#resume = message.resume;
+        this.#retries = 0;
         this.self.value = message.self;
         this.recording.value = message.recording ?? false;
         this.peers.value = peers;
         this.state.value = "joined";
         if (this.#sources.size > 0) {
           this.#offer();
+        }
+        // A rejoin starts a new session, so the hand goes back up there.
+        if (this.hand.value) {
+          this.setHand(true);
         }
         break;
       }

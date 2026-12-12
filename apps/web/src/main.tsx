@@ -552,7 +552,11 @@ function Meeting({ current }: { current: Session }) {
           </span>
         )}
         {current.error.value && <p role="alert">{current.error.value}</p>}
-        {current.notice.value && <p role="status">{current.notice.value}</p>}
+        {current.state.value === "reconnecting" ? (
+          <p role="status">网络中断，正在重新连接……</p>
+        ) : (
+          current.notice.value && <p role="status">{current.notice.value}</p>
+        )}
         <span>{count} 人</span>
         <button
           aria-pressed={hasMic && !current.mic.value}

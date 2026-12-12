@@ -10,12 +10,14 @@ import { join as joinPath } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Browser, chromium, type Page } from "playwright";
 import { startIssuer } from "./issuer.ts";
+import { type Relay, startRelay } from "./relay.ts";
 
 const peers = Number(process.env.PEERS ?? 3);
 // Both on localhost, so the hand-off form post counts as same-site and the Lax state
 // cookie used over plain HTTP still arrives.
 const httpAddr = "localhost:18080";
 const issuerAddr = "localhost:18081";
+const relayAddr = "localhost:18082";
 const base = `http://${httpAddr}`;
 const data = mkdtempSync(joinPath(tmpdir(), "stoa-e2e-"));
 
@@ -134,7 +136,7 @@ async function createAndJoin(browser: Browser, name: string): Promise<Page> {
   return page;
 }
 
-type JoinOptions = { camera?: boolean; udp?: boolean };
+type JoinOptions = { camera?: boolean; origin?: string; udp?: boolean };
 
 declare global {
   interface Window {
@@ -145,7 +147,7 @@ declare global {
 async function join(
   browser: Browser,
   name: string,
-  { camera = true, udp = true }: JoinOptions = {},
+  { camera = true, origin = base, udp = true }: JoinOptions = {},
 ): Promise<Page> {
   const page = await newPage(browser, name);
   if (!udp) {
@@ -171,7 +173,7 @@ async function join(
           : open(constraints);
     });
   }
-  await page.goto(`${base}/r/e2e`);
+  await page.goto(`${origin}/r/e2e`);
   await page.getByText("这个会议室会录音", { exact: false }).waitFor();
   await page.getByLabel("你的名字").fill(name);
   await page.getByRole("button", { name: "加入会议" }).click();
@@ -182,6 +184,7 @@ async function join(
 let failed = false;
 let browser: Browser | null = null;
 let noUDP: Browser | null = null;
+let relay: Relay | null = null;
 const browserArgs = [
   "--autoplay-policy=no-user-gesture-required",
   "--use-fake-device-for-media-stream",
@@ -285,6 +288,47 @@ try {
     }
     process.stderr.write("ok: a screen was shared and stopped twice, seen by every peer\n");
   }
+
+  // The dropped peer loads the page and opens its WebSocket through a relay, so closing
+  // the relay's connections drops its signalling the way a network change would. Browser
+  // offline emulation leaves open WebSockets running.
+  relay = await startRelay(relayAddr, httpAddr);
+  const dropped = await join(browser, "dropped", { origin: `http://${relayAddr}` });
+  await waitFor("the peer behind the relay to join", async () =>
+    (await Promise.all(pages.map(stats))).every((s) => s.tiles === want + 1),
+  );
+  // Sampled throughout the reconnect: the rejoined session must never appear beside the old one.
+  let mostTiles = 0;
+  const sampler = setInterval(() => {
+    void Promise.all(pages.map((page) => page.locator(".tile").count())).then((counts) => {
+      mostTiles = Math.max(mostTiles, ...counts);
+    });
+  }, 50);
+  relay.cut();
+  await dropped.getByText("网络中断，正在重新连接").waitFor();
+  await waitFor(
+    "the reconnected peer to see and hear everyone, and be seen and heard once",
+    async () => {
+      const all = await Promise.all([...pages, dropped].map(stats));
+      return all.every(
+        (s) => s.tiles === want + 1 && s.videoTracks === want + 1 && s.audioTracks === want + 1,
+      );
+    },
+  );
+  clearInterval(sampler);
+  // Each page shows its own tile plus one per other peer, the dropped one included.
+  if (mostTiles > want + 2) {
+    throw new Error(
+      `a page showed ${mostTiles} tiles during the reconnect, want at most ${want + 2}`,
+    );
+  }
+  if (relay.connections() < 2) {
+    throw new Error("the dropped peer did not open a new connection through the relay");
+  }
+  await dropped.getByRole("button", { name: "离开" }).click();
+  process.stderr.write(
+    "ok: a peer that lost its connection rejoined by itself, without a duplicate\n",
+  );
 
   const leaver = pages.at(-1);
   const stay = pages.slice(0, -1);
@@ -396,6 +440,9 @@ try {
       ...Array.from({ length: peers }, (_, i) => `peer-${i}`),
       "no-camera",
       "tcp-only",
+      // Each session of the peer that reconnected records its own file.
+      "dropped",
+      "dropped",
       "peer-0 的屏幕声音",
       "peer-0 的屏幕声音",
     ].toSorted();
@@ -430,6 +477,7 @@ try {
 } finally {
   await browser?.close();
   await noUDP?.close();
+  relay?.close();
   server.kill("SIGTERM");
   issuer.close();
   rmSync(data, { force: true, recursive: true });
