@@ -167,6 +167,16 @@ input:focus-visible {
   object-fit: cover;
 }
 
+.tile .avatar {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #a8a9ad;
+  font-size: 3rem;
+  font-weight: 600;
+}
+
 .tile figcaption {
   position: absolute;
   left: 0.5rem;
@@ -395,6 +405,9 @@ button.link {
   .recording-note,
   .rec-badge {
     color: #c0362c;
+  }
+  [role="status"] {
+    color: #8a5a00;
   }
   .owner {
     border-color: #d8d9dd;

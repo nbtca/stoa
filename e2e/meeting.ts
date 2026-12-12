@@ -134,8 +134,17 @@ async function createAndJoin(browser: Browser, name: string): Promise<Page> {
   return page;
 }
 
-async function join(browser: Browser, name: string): Promise<Page> {
+async function join(browser: Browser, name: string, camera = true): Promise<Page> {
   const page = await newPage(browser, name);
+  if (!camera) {
+    await page.addInitScript(() => {
+      const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = (constraints) =>
+        constraints?.video
+          ? Promise.reject(new DOMException("no camera", "NotFoundError"))
+          : open(constraints);
+    });
+  }
   await page.goto(`${base}/r/e2e`);
   await page.getByText("这个会议室会录音", { exact: false }).waitFor();
   await page.getByLabel("你的名字").fill(name);
@@ -262,6 +271,32 @@ try {
     `ok: ${peers} peers exchanged audio and video, and a leave was seen by all\n`,
   );
 
+  const listener = await join(browser, "no-camera", false);
+  await listener.getByText("无法使用摄像头，别人只能听到你的声音").waitFor();
+  await waitFor(
+    "the peer without a camera to be heard with an initial in place of video",
+    async () => {
+      const seen = await Promise.all(
+        stay.map(async (page) => {
+          const tile = page.locator(".tile", { hasText: "no-camera" });
+          return (
+            (await tile.locator(".avatar").count()) === 1 &&
+            (await stats(page)).audioTracks === want
+          );
+        }),
+      );
+      return seen.every(Boolean);
+    },
+  );
+  const heard = await stats(listener);
+  if (heard.audioTracks !== want || heard.videoTracks !== want) {
+    throw new Error(
+      `the peer without a camera received ${JSON.stringify(heard)}, want ${want} of each`,
+    );
+  }
+  await listener.getByRole("button", { name: "离开" }).click();
+  process.stderr.write("ok: a peer without a camera joined, was heard, and received everyone\n");
+
   const [moderator, guest, ...others] = stay;
   if (moderator && guest) {
     const badges = await guest.locator(".tile .badge", { hasText: "主持人" }).count();
@@ -289,10 +324,12 @@ try {
     process.stderr.write("ok: the moderator ended the meeting for everyone\n");
 
     const files = moderator.locator(".recordings a[download]");
-    // Chromium's fake screen capture has audio too, so each of the two shares is recorded.
+    // Chromium's fake screen capture has audio too, so each of the two shares is recorded, and
+    // so is the microphone of the peer that joined without a camera.
     const names = async () => (await files.allTextContents()).toSorted();
     const expected = [
       ...Array.from({ length: peers }, (_, i) => `peer-${i}`),
+      "no-camera",
       "peer-0 的屏幕声音",
       "peer-0 的屏幕声音",
     ].toSorted();

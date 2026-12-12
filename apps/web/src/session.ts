@@ -1,4 +1,4 @@
-import { signal } from "@preact/signals";
+import { type Signal, signal } from "@preact/signals";
 
 import type { Layer } from "./layers.ts";
 
@@ -109,8 +109,8 @@ export class Session {
   readonly self = signal<PeerInfo | null>(null);
   /** The server records this meeting's audio. */
   readonly recording = signal(false);
-  readonly mic = signal(true);
-  readonly camera = signal(true);
+  readonly mic: Signal<boolean>;
+  readonly camera: Signal<boolean>;
   /** A one-off message for the person, such as being muted by the moderator. */
   readonly notice = signal<string | null>(null);
 
@@ -132,6 +132,8 @@ export class Session {
 
   constructor(room: string, name: string, local: MediaStream) {
     this.#local = local;
+    this.mic = signal(local.getAudioTracks().length > 0);
+    this.camera = signal(local.getVideoTracks().length > 0);
     for (const track of local.getTracks()) {
       const init: RTCRtpTransceiverInit = { direction: "sendonly", streams: [local] };
       if (track.kind === "video" && simulcast) {
@@ -344,7 +346,9 @@ export class Session {
         this.recording.value = message.recording ?? false;
         this.peers.value = peers;
         this.state.value = "joined";
-        this.#offer();
+        if (this.#sources.size > 0) {
+          this.#offer();
+        }
         break;
       }
       case "peer-joined":

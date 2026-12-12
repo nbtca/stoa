@@ -64,23 +64,44 @@ async function loadRecordings() {
   }
 }
 
+// Someone without a camera, or who refused one, still joins with what the browser allows.
+async function openMedia(): Promise<MediaStream> {
+  for (const constraints of [{ audio: true, video: true }, { audio: true }, { video: true }]) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch {
+      // Try with fewer devices.
+    }
+  }
+  return new MediaStream();
+}
+
+function mediaNotice(stream: MediaStream): string | null {
+  const audio = stream.getAudioTracks().length > 0;
+  const video = stream.getVideoTracks().length > 0;
+  if (!audio && !video) {
+    return "无法使用摄像头和麦克风，你可以看和听，但别人看不到也听不到你";
+  }
+  if (!audio) {
+    return "无法使用麦克风，别人听不到你";
+  }
+  return video ? null : "无法使用摄像头，别人只能听到你的声音";
+}
+
 async function join(room: string, name: string) {
   joinError.value = null;
   endedReason.value = null;
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
-    localStream.value = stream;
-    const current = new Session(room, name, stream);
-    session.value = current;
-    current.state.subscribe((state) => {
-      if (state === "closed" && session.value === current) {
-        endedReason.value = current.error.value;
-        leave();
-      }
-    });
-  } catch {
-    joinError.value = "无法打开摄像头或麦克风，请在浏览器设置里允许访问后重试";
-  }
+  const stream = await openMedia();
+  localStream.value = stream;
+  const current = new Session(room, name, stream);
+  current.notice.value = mediaNotice(stream);
+  session.value = current;
+  current.state.subscribe((state) => {
+    if (state === "closed" && session.value === current) {
+      endedReason.value = current.error.value;
+      leave();
+    }
+  });
 }
 
 function leave() {
@@ -116,6 +137,12 @@ function Video({
   return <video autoPlay muted={muted} playsInline ref={ref} />;
 }
 
+const graphemes = new Intl.Segmenter();
+
+function initial(name: string): string {
+  return graphemes.segment(name)[Symbol.iterator]().next().value?.segment ?? "";
+}
+
 function Tile({
   children,
   hand,
@@ -137,9 +164,15 @@ function Tile({
   stream: MediaStream | null;
   verified?: boolean;
 }) {
+  const video = (stream?.getVideoTracks().length ?? 0) > 0;
   return (
     <figure className={screen ? "tile screen" : "tile"}>
       <Video muted={muted} onLayer={onLayer} stream={stream} />
+      {!video && !screen && (
+        <span aria-hidden="true" className="avatar">
+          {initial(label)}
+        </span>
+      )}
       <figcaption>
         {hand && (
           <span aria-label="举手" className="hand" role="img">
@@ -480,6 +513,8 @@ function Meeting({ current }: { current: Session }) {
   const joined = current.state.value === "joined";
   const hand = current.hand.value;
   const self = current.self.value;
+  const hasMic = (localStream.value?.getAudioTracks().length ?? 0) > 0;
+  const hasCamera = (localStream.value?.getVideoTracks().length ?? 0) > 0;
   return (
     <main className={chatOpen.value ? "meeting with-chat" : "meeting"}>
       <section className="grid" style={{ "--columns": columns }}>
@@ -520,16 +555,18 @@ function Meeting({ current }: { current: Session }) {
         {current.notice.value && <p role="status">{current.notice.value}</p>}
         <span>{count} 人</span>
         <button
-          aria-pressed={!current.mic.value}
+          aria-pressed={hasMic && !current.mic.value}
           className="secondary"
+          disabled={!hasMic}
           onClick={() => current.setMic(!current.mic.value)}
           type="button"
         >
           {current.mic.value ? "关麦克风" : "开麦克风"}
         </button>
         <button
-          aria-pressed={!current.camera.value}
+          aria-pressed={hasCamera && !current.camera.value}
           className="secondary"
+          disabled={!hasCamera}
           onClick={() => current.setCamera(!current.camera.value)}
           type="button"
         >
