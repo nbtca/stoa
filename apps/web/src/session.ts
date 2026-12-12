@@ -78,6 +78,8 @@ export class Session {
   #pub = new RTCPeerConnection();
   #sub = new RTCPeerConnection();
   #sources = new Map<string, Source>();
+  // The layer each peer's camera tile needs, kept until the peer's video track exists.
+  #layers = new Map<string, Layer>();
   #screenSenders: Array<RTCRtpSender> = [];
   // One publisher offer is outstanding at a time; changes made meanwhile trigger one more.
   #offering = false;
@@ -99,6 +101,7 @@ export class Session {
       }
       if (!stream.id.endsWith(screenSuffix)) {
         this.#updatePeer(stream.id, (peer) => ({ ...peer, stream }));
+        this.#sendLayer(stream.id);
         return;
       }
       const id = stream.id.slice(0, -screenSuffix.length);
@@ -153,9 +156,15 @@ export class Session {
 
   /** Asks the server for one simulcast layer of a peer's camera video. */
   setLayer(peer: Peer, layer: Layer) {
-    const track = peer.stream?.getVideoTracks()[0];
-    if (track && this.#ws.readyState === WebSocket.OPEN) {
-      this.#send({ type: "layer", id: peer.id, track: track.id, layer });
+    this.#layers.set(peer.id, layer);
+    this.#sendLayer(peer.id);
+  }
+
+  #sendLayer(id: string) {
+    const layer = this.#layers.get(id);
+    const track = this.peers.value.get(id)?.stream?.getVideoTracks()[0];
+    if (layer !== undefined && track && this.#ws.readyState === WebSocket.OPEN) {
+      this.#send({ type: "layer", id, track: track.id, layer });
     }
   }
 
@@ -267,6 +276,7 @@ export class Session {
         });
         break;
       case "peer-left": {
+        this.#layers.delete(message.id);
         const peers = new Map(this.peers.value);
         peers.delete(message.id);
         this.peers.value = peers;
