@@ -1,0 +1,147 @@
+// Package sfu forwards each participant's audio and video to everyone else in the same room.
+package sfu
+
+import (
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+
+	"github.com/coder/websocket"
+	"github.com/pion/ice/v4"
+	"github.com/pion/interceptor"
+	"github.com/pion/webrtc/v4"
+)
+
+// Config holds the network settings for media transport.
+type Config struct {
+	// ICEPort is the single UDP port that carries all media. Zero picks a free port.
+	ICEPort int
+	// PublicIPs replace the host's own addresses in ICE candidates when the server sits behind 1:1 NAT.
+	PublicIPs []string
+}
+
+// Server accepts WebSocket signalling connections and owns the rooms.
+type Server struct {
+	api     *webrtc.API
+	udp     net.PacketConn
+	udpMux  ice.UDPMux
+	mu      sync.Mutex
+	rooms   map[string]*Room
+	members map[*Room]int
+}
+
+// NewServer listens on cfg.ICEPort and returns a server ready to accept connections.
+func NewServer(cfg Config) (*Server, error) {
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{Port: cfg.ICEPort})
+	if err != nil {
+		return nil, fmt.Errorf("listen on UDP port %d: %w", cfg.ICEPort, err)
+	}
+	mux := webrtc.NewICEUDPMux(nil, udp)
+	api, err := newAPI(cfg, mux)
+	if err != nil {
+		_ = mux.Close()
+		return nil, err
+	}
+	return &Server{
+		api:     api,
+		udp:     udp,
+		udpMux:  mux,
+		rooms:   make(map[string]*Room),
+		members: make(map[*Room]int),
+	}, nil
+}
+
+// ICEAddr returns the local address of the media UDP socket.
+func (s *Server) ICEAddr() net.Addr { return s.udp.LocalAddr() }
+
+// Close stops media transport. Open peer connections fail afterwards.
+func (s *Server) Close() error { return s.udpMux.Close() }
+
+func newAPI(cfg Config, mux ice.UDPMux) (*webrtc.API, error) {
+	m := &webrtc.MediaEngine{}
+	codecs := []struct {
+		params webrtc.RTPCodecParameters
+		kind   webrtc.RTPCodecType
+	}{
+		{webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2,
+				SDPFmtpLine: "minptime=10;useinbandfec=1",
+			},
+			PayloadType: 111,
+		}, webrtc.RTPCodecTypeAudio},
+		{webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
+			PayloadType:        96,
+		}, webrtc.RTPCodecTypeVideo},
+	}
+	for _, c := range codecs {
+		if err := m.RegisterCodec(c.params, c.kind); err != nil {
+			return nil, fmt.Errorf("register codec %s: %w", c.params.MimeType, err)
+		}
+	}
+
+	ir := &interceptor.Registry{}
+	if err := webrtc.ConfigureNack(m, ir); err != nil {
+		return nil, fmt.Errorf("configure NACK: %w", err)
+	}
+	if err := webrtc.ConfigureRTCPReports(ir); err != nil {
+		return nil, fmt.Errorf("configure RTCP reports: %w", err)
+	}
+
+	se := webrtc.SettingEngine{}
+	se.SetICEUDPMux(mux)
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
+	if len(cfg.PublicIPs) > 0 {
+		err := se.SetICEAddressRewriteRules(webrtc.ICEAddressRewriteRule{
+			External:        cfg.PublicIPs,
+			AsCandidateType: webrtc.ICECandidateTypeHost,
+			Mode:            webrtc.ICEAddressRewriteReplace,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("set public IPs: %w", err)
+		}
+	}
+
+	return webrtc.NewAPI(
+		webrtc.WithMediaEngine(m),
+		webrtc.WithInterceptorRegistry(ir),
+		webrtc.WithSettingEngine(se),
+	), nil
+}
+
+// ServeHTTP upgrades the request to a WebSocket and runs one participant until it disconnects.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		slog.Info("websocket upgrade failed", "remote", r.RemoteAddr, "err", err)
+		return
+	}
+	conn.SetReadLimit(1 << 20)
+	serveParticipant(r.Context(), s, conn)
+}
+
+func (s *Server) acquire(name string) *Room {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.rooms[name]
+	if !ok {
+		r = newRoom(name)
+		s.rooms[name] = r
+	}
+	s.members[r]++
+	return r
+}
+
+func (s *Server) release(r *Room) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.members[r]--
+	if s.members[r] == 0 {
+		delete(s.members, r)
+		delete(s.rooms, r.name)
+		r.stop()
+	}
+}

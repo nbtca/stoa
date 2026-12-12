@@ -1,0 +1,305 @@
+package sfu
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/pion/webrtc/v4"
+)
+
+const writeTimeout = 5 * time.Second
+
+// participant is one WebSocket client with a publish and a subscribe peer connection.
+// All fields after q belong to the goroutine draining q.
+type participant struct {
+	id     string
+	name   string
+	srv    *Server
+	ws     *websocket.Conn
+	out    chan []byte
+	cancel context.CancelFunc
+	q      *queue
+
+	room    *Room
+	pub     *webrtc.PeerConnection
+	sub     *webrtc.PeerConnection
+	senders map[*forwardedTrack]*webrtc.RTPSender
+	// negotiating is true from sending a subscriber offer until its answer arrives.
+	negotiating bool
+	// renegotiate records track changes made while an offer was outstanding.
+	renegotiate bool
+	closed      bool
+}
+
+func serveParticipant(ctx context.Context, srv *Server, ws *websocket.Conn) {
+	ctx, cancel := context.WithCancel(ctx)
+	p := &participant{
+		id:      rand.Text()[:12],
+		srv:     srv,
+		ws:      ws,
+		out:     make(chan []byte, 64),
+		cancel:  cancel,
+		q:       newQueue(),
+		senders: make(map[*forwardedTrack]*webrtc.RTPSender),
+	}
+	go p.q.run()
+	go p.writeLoop(ctx)
+	defer func() {
+		cancel()
+		p.q.push(p.close)
+		p.q.close()
+		_ = ws.CloseNow()
+	}()
+
+	for {
+		_, data, err := ws.Read(ctx)
+		if err != nil {
+			if websocket.CloseStatus(err) == -1 && !errors.Is(err, context.Canceled) {
+				slog.Debug("websocket read", "peer", p.id, "err", err)
+			}
+			return
+		}
+		m, err := parseClientMessage(data)
+		if err != nil {
+			p.q.push(func() { p.send(Message{Type: "error", Error: err.Error()}) })
+			continue
+		}
+		p.q.push(func() { p.handle(m) })
+	}
+}
+
+func (p *participant) writeLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case data := <-p.out:
+			wctx, done := context.WithTimeout(ctx, writeTimeout)
+			err := p.ws.Write(wctx, websocket.MessageText, data)
+			done()
+			if err != nil {
+				p.cancel()
+				return
+			}
+		}
+	}
+}
+
+// send queues m for the client. A client that falls 64 messages behind is disconnected.
+func (p *participant) send(m Message) {
+	if p.closed {
+		return
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		panic(err)
+	}
+	select {
+	case p.out <- data:
+	default:
+		slog.Info("signalling queue full, disconnecting", "peer", p.id)
+		p.cancel()
+	}
+}
+
+func (p *participant) fail(err error) {
+	slog.Info("participant failed", "peer", p.id, "err", err)
+	p.send(Message{Type: "error", Error: err.Error()})
+	p.cancel()
+}
+
+func (p *participant) handle(m Message) {
+	if p.closed {
+		return
+	}
+	switch m.Type {
+	case "join":
+		p.join(m)
+	case "offer":
+		p.handleOffer(m.SDP)
+	case "answer":
+		p.handleAnswer(m.SDP)
+	}
+}
+
+func (p *participant) join(m Message) {
+	if p.room != nil {
+		p.send(Message{Type: "error", Error: "already joined"})
+		return
+	}
+	var err error
+	if p.pub, err = p.newPeerConnection(targetPub); err != nil {
+		p.fail(err)
+		return
+	}
+	if p.sub, err = p.newPeerConnection(targetSub); err != nil {
+		p.fail(err)
+		return
+	}
+	p.pub.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		p.q.push(func() { p.onTrack(remote) })
+	})
+	p.name = m.Name
+	p.room = p.srv.acquire(m.Room)
+	p.room.q.push(func() { p.room.join(p) })
+}
+
+func (p *participant) newPeerConnection(target string) (*webrtc.PeerConnection, error) {
+	pc, err := p.srv.api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		return nil, err
+	}
+	pc.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
+		if s == webrtc.PeerConnectionStateFailed {
+			slog.Info("peer connection failed", "peer", p.id, "target", target)
+			p.cancel()
+		}
+	})
+	return pc, nil
+}
+
+func (p *participant) handleOffer(sdp string) {
+	if p.pub == nil {
+		p.send(Message{Type: "error", Error: "join before sending an offer"})
+		return
+	}
+	if err := p.pub.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: sdp}); err != nil {
+		p.fail(err)
+		return
+	}
+	answer, err := p.pub.CreateAnswer(nil)
+	if err != nil {
+		p.fail(err)
+		return
+	}
+	local, err := gatheredDescription(p.pub, answer)
+	if err != nil {
+		p.fail(err)
+		return
+	}
+	p.send(Message{Type: "answer", Target: targetPub, SDP: local.SDP})
+}
+
+func (p *participant) handleAnswer(sdp string) {
+	if !p.negotiating {
+		p.send(Message{Type: "error", Error: "no subscriber offer is outstanding"})
+		return
+	}
+	if err := p.sub.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: sdp}); err != nil {
+		p.fail(err)
+		return
+	}
+	p.negotiating = false
+	// A new subscriber cannot decode video until the next keyframe.
+	for ft := range p.senders {
+		ft.requestKeyframe()
+	}
+	if p.renegotiate {
+		p.renegotiate = false
+		p.offer()
+	}
+}
+
+// gatheredDescription sets desc as the local description and returns it with every ICE candidate included.
+// The server uses one UDP port with host candidates only, so gathering finishes immediately.
+func gatheredDescription(pc *webrtc.PeerConnection, desc webrtc.SessionDescription) (*webrtc.SessionDescription, error) {
+	done := webrtc.GatheringCompletePromise(pc)
+	if err := pc.SetLocalDescription(desc); err != nil {
+		return nil, err
+	}
+	<-done
+	return pc.LocalDescription(), nil
+}
+
+func (p *participant) onTrack(remote *webrtc.TrackRemote) {
+	if p.closed {
+		return
+	}
+	local, err := webrtc.NewTrackLocalStaticRTP(remote.Codec().RTPCodecCapability, remote.ID(), p.id)
+	if err != nil {
+		p.fail(err)
+		return
+	}
+	ft := &forwardedTrack{owner: p, remote: remote, local: local, pub: p.pub}
+	go func() {
+		ft.forward()
+		p.room.q.push(func() { p.room.unpublish(ft) })
+	}()
+	p.room.q.push(func() { p.room.publish(ft) })
+}
+
+func (p *participant) subscribe(ft *forwardedTrack) {
+	if p.closed {
+		return
+	}
+	if _, ok := p.senders[ft]; ok {
+		return
+	}
+	sender, err := p.sub.AddTrack(ft.local)
+	if err != nil {
+		p.fail(err)
+		return
+	}
+	p.senders[ft] = sender
+	go ft.readFeedback(sender)
+	p.offer()
+}
+
+func (p *participant) unsubscribe(ft *forwardedTrack) {
+	sender, ok := p.senders[ft]
+	if !ok || p.closed {
+		return
+	}
+	delete(p.senders, ft)
+	if err := p.sub.RemoveTrack(sender); err != nil {
+		p.fail(err)
+		return
+	}
+	p.offer()
+}
+
+// offer sends a new subscriber offer, or defers it until the outstanding one is answered.
+func (p *participant) offer() {
+	if p.negotiating {
+		p.renegotiate = true
+		return
+	}
+	offer, err := p.sub.CreateOffer(nil)
+	if err != nil {
+		p.fail(err)
+		return
+	}
+	local, err := gatheredDescription(p.sub, offer)
+	if err != nil {
+		p.fail(err)
+		return
+	}
+	p.negotiating = true
+	p.send(Message{Type: "offer", Target: targetSub, SDP: local.SDP})
+}
+
+func (p *participant) close() {
+	if p.closed {
+		return
+	}
+	p.closed = true
+	if p.room != nil {
+		room := p.room
+		room.q.push(func() {
+			room.leave(p)
+			p.srv.release(room)
+		})
+	}
+	for _, pc := range []*webrtc.PeerConnection{p.pub, p.sub} {
+		if pc != nil {
+			if err := pc.Close(); err != nil {
+				slog.Debug("close peer connection", "peer", p.id, "err", err)
+			}
+		}
+	}
+}

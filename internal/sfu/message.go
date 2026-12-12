@@ -1,0 +1,62 @@
+package sfu
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"unicode/utf8"
+)
+
+// Message is the signalling envelope exchanged over the WebSocket in both directions.
+type Message struct {
+	Type   string     `json:"type"`
+	Room   string     `json:"room,omitempty"`
+	Name   string     `json:"name,omitempty"`
+	ID     string     `json:"id,omitempty"`
+	Target string     `json:"target,omitempty"`
+	SDP    string     `json:"sdp,omitempty"`
+	Peers  []PeerInfo `json:"peers,omitempty"`
+	Error  string     `json:"error,omitempty"`
+}
+
+// PeerInfo describes another participant in the room.
+type PeerInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+const (
+	targetPub = "pub"
+	targetSub = "sub"
+
+	maxNameLen = 64
+)
+
+var roomPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+func parseClientMessage(data []byte) (Message, error) {
+	var m Message
+	if err := json.Unmarshal(data, &m); err != nil {
+		return m, fmt.Errorf("invalid JSON: %w", err)
+	}
+	switch m.Type {
+	case "join":
+		if !roomPattern.MatchString(m.Room) {
+			return m, fmt.Errorf("room %q must be 1 to 63 lowercase letters, digits, or hyphens", m.Room)
+		}
+		if m.Name == "" || utf8.RuneCountInString(m.Name) > maxNameLen {
+			return m, fmt.Errorf("name must be 1 to %d characters", maxNameLen)
+		}
+	case "offer":
+		if m.Target != targetPub || m.SDP == "" {
+			return m, fmt.Errorf("offer needs target %q and an sdp", targetPub)
+		}
+	case "answer":
+		if m.Target != targetSub || m.SDP == "" {
+			return m, fmt.Errorf("answer needs target %q and an sdp", targetSub)
+		}
+	default:
+		return m, fmt.Errorf("unknown message type %q", m.Type)
+	}
+	return m, nil
+}
