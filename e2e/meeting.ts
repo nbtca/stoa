@@ -110,56 +110,6 @@ function screenWidths(page: Page): Promise<Array<number>> {
   );
 }
 
-// Video RTP stats of one direction, for diagnosing a stalled stream.
-function rtpStats(page: Page, type: string) {
-  return page.evaluate(async (want) => {
-    const rows = [];
-    for (const pc of window.stoaConnections ?? []) {
-      for (const e of (await pc.getStats()).values()) {
-        if (e.type === want && e.kind === "video") {
-          const {
-            framesDropped,
-            framesReceived,
-            nackCount,
-            packetsLost,
-            framesDecoded,
-            framesEncoded,
-            keyFramesDecoded,
-            keyFramesEncoded,
-            packetsReceived,
-            packetsSent,
-            pliCount,
-            rid,
-            ssrc,
-            frameWidth,
-            qualityLimitationReason,
-            active,
-          } = e;
-          rows.push({
-            active,
-            frameWidth,
-            framesDecoded,
-            framesDropped,
-            framesEncoded,
-            framesReceived,
-            keyFramesDecoded,
-            keyFramesEncoded,
-            nackCount,
-            packetsLost,
-            packetsReceived,
-            packetsSent,
-            pliCount,
-            qualityLimitationReason,
-            rid,
-            ssrc,
-          });
-        }
-      }
-    }
-    return rows;
-  }, type);
-}
-
 async function newPage(browser: Browser, name: string): Promise<Page> {
   const context = await browser.newContext({ permissions: ["camera", "microphone"] });
   await context.addCookies([
@@ -235,8 +185,10 @@ let noUDP: Browser | null = null;
 let relay: Relay | null = null;
 const browserArgs = [
   "--autoplay-policy=no-user-gesture-required",
-  // Two of each device, so the test can switch between them.
-  "--use-fake-device-for-media-stream=device-count=2",
+  // Three of each device, so the test can switch between them. The device test uses
+  // fake_device_2 because Chromium on the GitHub Actions runner encodes no frames from
+  // fake_device_1, though it plays in a video element.
+  "--use-fake-device-for-media-stream=device-count=3",
   "--use-fake-ui-for-media-stream",
 ];
 try {
@@ -418,7 +370,6 @@ try {
 
   const switcher = pages[1];
   if (switcher) {
-    const openedFor = await switcher.evaluate(() => performance.now());
     const localLabels = () =>
       switcher.evaluate(() => {
         const video = document.querySelector<HTMLVideoElement>(".tile video");
@@ -434,11 +385,11 @@ try {
     await switcher.getByRole("button", { name: "设备" }).click();
     const camera = switcher.getByLabel("摄像头");
     const mic = switcher.getByLabel("麦克风");
-    await camera.selectOption({ label: "fake_device_1" });
+    await camera.selectOption({ label: "fake_device_2" });
     await mic.selectOption({ label: "Fake Audio Input 2" });
-    await waitFor("the local tile to show the second camera and microphone", async () => {
+    await waitFor("the local tile to show the chosen camera and microphone", async () => {
       const labels = await localLabels();
-      return labels.includes("fake_device_1") && labels.includes("Fake Audio Input 2");
+      return labels.includes("fake_device_2") && labels.includes("Fake Audio Input 2");
     });
     const others = pages.filter((page) => page !== switcher);
     await waitFor("the others to keep receiving the switched video and audio", async () => {
@@ -457,68 +408,10 @@ try {
     const viewer = others[0];
     if (viewer) {
       const start = await frames(viewer);
-      try {
-        await waitFor(
-          "the switched camera's frames to keep arriving",
-          async () => (await frames(viewer)) > start + 10,
-        );
-      } catch (error) {
-        const tiles = await viewer.evaluate(() =>
-          [...document.querySelectorAll<HTMLVideoElement>(".tile video")].map((v) => ({
-            frames: v.getVideoPlaybackQuality().totalVideoFrames,
-            name: v.parentElement?.querySelector("figcaption")?.textContent,
-            width: v.videoWidth,
-          })),
-        );
-        process.stderr.write(`frames from ${start}: ${JSON.stringify(tiles)}\n`);
-        process.stderr.write(
-          `viewer inbound: ${JSON.stringify(await rtpStats(viewer, "inbound-rtp"))}\n`,
-        );
-        process.stderr.write(
-          `switcher outbound: ${JSON.stringify(await rtpStats(switcher, "outbound-rtp"))}\n`,
-        );
-        const local = await switcher.evaluate(() => {
-          const video = document.querySelector<HTMLVideoElement>(".tile video");
-          const stream = video?.srcObject as MediaStream | null;
-          return {
-            frames: video?.getVideoPlaybackQuality().totalVideoFrames,
-            senders: (window.stoaConnections ?? []).flatMap((pc) =>
-              pc.getSenders().map((sender) => {
-                const track = sender.track;
-                return track && { label: track.label, muted: track.muted, state: track.readyState };
-              }),
-            ),
-            tracks: stream?.getTracks().map((t) => [t.label, t.muted, t.readyState]),
-          };
-        });
-        process.stderr.write(`switcher local: ${JSON.stringify(local)}\n`);
-        await sleep(2000);
-        const localLater = await switcher.evaluate(
-          () =>
-            document.querySelector<HTMLVideoElement>(".tile video")?.getVideoPlaybackQuality()
-              .totalVideoFrames,
-        );
-        process.stderr.write(`2 s later: switcher local frames ${localLater}\n`);
-        const encoded = async () =>
-          (await rtpStats(switcher, "outbound-rtp")).reduce(
-            (n, r) => n + Number(r.framesEncoded ?? 0),
-            0,
-          );
-        const stalledAt = await encoded();
-        const waitStart = Date.now();
-        while (Date.now() - waitStart < 60_000 && (await encoded()) === stalledAt) {
-          await sleep(500);
-        }
-        process.stderr.write(
-          `encoding ${(await encoded()) === stalledAt ? "never resumed" : "resumed"} after ${(Date.now() - waitStart) / 1000} s more; ` +
-            `the first camera had been open about ${Math.round(openedFor / 1000)} s at the switch\n`,
-        );
-        process.stderr.write(
-          `2 s later: viewer inbound ${JSON.stringify(await rtpStats(viewer, "inbound-rtp"))}\n` +
-            `switcher outbound ${JSON.stringify(await rtpStats(switcher, "outbound-rtp"))}\n`,
-        );
-        throw error;
-      }
+      await waitFor(
+        "the switched camera's frames to keep arriving",
+        async () => (await frames(viewer)) > start + 10,
+      );
     }
     const remembered = await switcher.evaluate(() => [
       localStorage.getItem("stoa.videoinput"),
@@ -536,7 +429,7 @@ try {
     );
     await switcher.getByRole("button", { name: "设备" }).click();
     process.stderr.write(
-      `ok: a peer switched from ${JSON.stringify(before)} to the second camera, microphone, and speaker\n`,
+      `ok: a peer switched from ${JSON.stringify(before)} to another camera, microphone, and speaker\n`,
     );
   }
 
