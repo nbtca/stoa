@@ -187,7 +187,8 @@ let noUDP: Browser | null = null;
 let relay: Relay | null = null;
 const browserArgs = [
   "--autoplay-policy=no-user-gesture-required",
-  "--use-fake-device-for-media-stream",
+  // Two of each device, so the test can switch between them.
+  "--use-fake-device-for-media-stream=device-count=2",
   "--use-fake-ui-for-media-stream",
 ];
 try {
@@ -329,6 +330,71 @@ try {
   process.stderr.write(
     "ok: a peer that lost its connection rejoined by itself, without a duplicate\n",
   );
+
+  const switcher = pages[1];
+  if (switcher) {
+    const localLabels = () =>
+      switcher.evaluate(() => {
+        const video = document.querySelector<HTMLVideoElement>(".tile video");
+        const stream = video?.srcObject as MediaStream | null;
+        return (
+          stream
+            ?.getTracks()
+            .map((t) => t.label)
+            .toSorted() ?? []
+        );
+      });
+    const before = await localLabels();
+    await switcher.getByRole("button", { name: "设备" }).click();
+    const camera = switcher.getByLabel("摄像头");
+    const mic = switcher.getByLabel("麦克风");
+    await camera.selectOption({ label: "fake_device_1" });
+    await mic.selectOption({ label: "Fake Audio Input 2" });
+    await waitFor("the local tile to show the second camera and microphone", async () => {
+      const labels = await localLabels();
+      return labels.includes("fake_device_1") && labels.includes("Fake Audio Input 2");
+    });
+    const others = pages.filter((page) => page !== switcher);
+    await waitFor("the others to keep receiving the switched video and audio", async () => {
+      const all = await Promise.all(others.map(stats));
+      return all.every((s) => s.videoTracks === want && s.audioTracks === want);
+    });
+    // pages[i] joined as peer-i.
+    const switcherName = "peer-1";
+    const frames = (page: Page) =>
+      page.evaluate((name) => {
+        const tile = [...document.querySelectorAll(".tile")].find((t) =>
+          t.querySelector("figcaption")?.textContent?.startsWith(name),
+        );
+        return tile?.querySelector("video")?.getVideoPlaybackQuality().totalVideoFrames ?? 0;
+      }, switcherName);
+    const viewer = others[0];
+    if (viewer) {
+      const start = await frames(viewer);
+      await waitFor(
+        "the switched camera's frames to keep arriving",
+        async () => (await frames(viewer)) > start + 10,
+      );
+    }
+    const remembered = await switcher.evaluate(() => [
+      localStorage.getItem("stoa.videoinput"),
+      localStorage.getItem("stoa.audioinput"),
+    ]);
+    if (remembered.some((id) => !id)) {
+      throw new Error(`device choice was not saved: ${JSON.stringify(remembered)}`);
+    }
+    await switcher.getByLabel("扬声器").selectOption({ label: "Fake Audio Output 1" });
+    await waitFor("remote tiles to play through the chosen speaker", () =>
+      switcher.evaluate(() => {
+        const remote = [...document.querySelectorAll<HTMLVideoElement>(".tile video")].slice(1);
+        return remote.length > 0 && remote.every((v) => v.sinkId !== "" && v.sinkId !== "default");
+      }),
+    );
+    await switcher.getByRole("button", { name: "设备" }).click();
+    process.stderr.write(
+      `ok: a peer switched from ${JSON.stringify(before)} to the second camera, microphone, and speaker\n`,
+    );
+  }
 
   const leaver = pages.at(-1);
   const stay = pages.slice(0, -1);

@@ -22,9 +22,12 @@ import { type ChatMessage, type Peer, Session } from "./session.ts";
 import "./style.css";
 
 const session = signal<Session | null>(null);
-const localStream = signal<MediaStream | null>(null);
 const joinError = signal<string | null>(null);
 const chatOpen = signal(false);
+const devicesOpen = signal(false);
+const devices = signal<ReadonlyArray<MediaDeviceInfo>>([]);
+/** The chosen speaker, or "" for the system default. */
+const speaker = signal(localStorage.getItem("stoa.audiooutput") ?? "");
 /** undefined while loading, null for a guest. */
 const me = signal<Me | null | undefined>(undefined);
 /** The room at /r/<name>: undefined while loading, null if it does not exist. */
@@ -64,9 +67,16 @@ async function loadRecordings() {
   }
 }
 
+function preferred(kind: "audioinput" | "videoinput"): MediaTrackConstraints | boolean {
+  const id = localStorage.getItem(`stoa.${kind}`);
+  return id ? { deviceId: { ideal: id } } : true;
+}
+
 // Someone without a camera, or who refused one, still joins with what the browser allows.
 async function openMedia(): Promise<MediaStream> {
-  for (const constraints of [{ audio: true, video: true }, { audio: true }, { video: true }]) {
+  const audio = preferred("audioinput");
+  const video = preferred("videoinput");
+  for (const constraints of [{ audio, video }, { audio }, { video }]) {
     try {
       return await navigator.mediaDevices.getUserMedia(constraints);
     } catch {
@@ -92,7 +102,6 @@ async function join(room: string, name: string) {
   joinError.value = null;
   endedReason.value = null;
   const stream = await openMedia();
-  localStream.value = stream;
   const current = new Session(room, name, stream);
   current.notice.value = mediaNotice(stream);
   session.value = current;
@@ -106,13 +115,104 @@ async function join(room: string, name: string) {
 
 function leave() {
   session.value?.close();
-  for (const track of localStream.value?.getTracks() ?? []) {
+  for (const track of session.value?.local.value.getTracks() ?? []) {
     track.stop();
   }
   session.value = null;
   void loadRecordings();
-  localStream.value = null;
   chatOpen.value = false;
+  devicesOpen.value = false;
+}
+
+async function loadDevices() {
+  devices.value = await navigator.mediaDevices.enumerateDevices();
+}
+
+navigator.mediaDevices?.addEventListener("devicechange", () => void loadDevices());
+
+function chooseSpeaker(choice: string) {
+  const id = choice === "default" ? "" : choice;
+  speaker.value = id;
+  localStorage.setItem("stoa.audiooutput", id);
+}
+
+function chooseInput(current: Session, kind: "audioinput" | "videoinput", id: string) {
+  current
+    .useDevice(kind === "audioinput" ? "audio" : "video", id)
+    .then(() => localStorage.setItem(`stoa.${kind}`, id))
+    .catch((error: unknown) => {
+      current.error.value = errorMessage(
+        error,
+        kind === "audioinput" ? "无法使用这个麦克风" : "无法使用这个摄像头",
+      );
+    });
+}
+
+function DeviceSelect({
+  kind,
+  label,
+  onChange,
+  value,
+}: {
+  kind: MediaDeviceKind;
+  label: string;
+  onChange: (id: string) => void;
+  value: string;
+}) {
+  const options = devices.value.filter((d) => d.kind === kind);
+  if (options.length === 0) {
+    return null;
+  }
+  return (
+    <label>
+      {label}
+      <select
+        onChange={(event) => onChange((event.currentTarget as HTMLSelectElement).value)}
+        value={value}
+      >
+        {options.map((d, i) => (
+          <option key={d.deviceId} value={d.deviceId}>
+            {d.label || `${label} ${i + 1}`}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function Devices({ current }: { current: Session }) {
+  const stream = current.local.value;
+  const mic = stream?.getAudioTracks()[0]?.getSettings().deviceId ?? "";
+  const camera = stream?.getVideoTracks()[0]?.getSettings().deviceId ?? "";
+  return (
+    <section aria-label="设备" className="devices">
+      {mic && (
+        <DeviceSelect
+          kind="audioinput"
+          label="麦克风"
+          onChange={(id) => chooseInput(current, "audioinput", id)}
+          value={mic}
+        />
+      )}
+      {camera && (
+        <DeviceSelect
+          kind="videoinput"
+          label="摄像头"
+          onChange={(id) => chooseInput(current, "videoinput", id)}
+          value={camera}
+        />
+      )}
+      {"setSinkId" in HTMLMediaElement.prototype && (
+        <DeviceSelect
+          kind="audiooutput"
+          label="扬声器"
+          onChange={chooseSpeaker}
+          // The empty ID is the system default, which Chromium also lists as "default".
+          value={speaker.value || "default"}
+        />
+      )}
+    </section>
+  );
 }
 
 function Video({
@@ -125,11 +225,19 @@ function Video({
   stream: MediaStream | null;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const sink = speaker.value;
   useEffect(() => {
     if (ref.current) {
       ref.current.srcObject = stream;
     }
   }, [stream]);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && !muted && "setSinkId" in el && el.sinkId !== sink) {
+      // A saved speaker that is no longer plugged in falls back to the default.
+      el.setSinkId(sink).catch(() => chooseSpeaker(""));
+    }
+  }, [muted, sink]);
   useEffect(() => {
     const el = ref.current;
     return el && onLayer && stream ? watchLayer(el, onLayer) : undefined;
@@ -513,8 +621,8 @@ function Meeting({ current }: { current: Session }) {
   const joined = current.state.value === "joined";
   const hand = current.hand.value;
   const self = current.self.value;
-  const hasMic = (localStream.value?.getAudioTracks().length ?? 0) > 0;
-  const hasCamera = (localStream.value?.getVideoTracks().length ?? 0) > 0;
+  const hasMic = current.local.value.getAudioTracks().length > 0;
+  const hasCamera = current.local.value.getVideoTracks().length > 0;
   return (
     <main className={chatOpen.value ? "meeting with-chat" : "meeting"}>
       <section className="grid" style={{ "--columns": columns }}>
@@ -536,7 +644,7 @@ function Meeting({ current }: { current: Session }) {
           label="我"
           moderator={self?.moderator ?? false}
           muted
-          stream={localStream.value}
+          stream={current.local.value}
           verified={self?.verified ?? false}
         />
         {peers.map((peer) => (
@@ -544,6 +652,7 @@ function Meeting({ current }: { current: Session }) {
         ))}
       </section>
       {chatOpen.value && <Chat current={current} />}
+      {devicesOpen.value && <Devices current={current} />}
       <footer className="bar">
         {current.recording.value && (
           <span className="rec-badge" title="这场会议的音频正在录制">
@@ -596,6 +705,19 @@ function Meeting({ current }: { current: Session }) {
             {current.screen.value ? "停止共享" : "共享屏幕"}
           </button>
         )}
+        <button
+          aria-pressed={devicesOpen.value}
+          className="secondary"
+          onClick={() => {
+            devicesOpen.value = !devicesOpen.value;
+            if (devicesOpen.value) {
+              void loadDevices();
+            }
+          }}
+          type="button"
+        >
+          设备
+        </button>
         <button
           aria-pressed={chatOpen.value}
           className="secondary"

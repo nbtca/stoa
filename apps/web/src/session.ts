@@ -117,6 +117,8 @@ export class Session {
   readonly camera: Signal<boolean>;
   /** A one-off message for the person, such as being muted by the moderator. */
   readonly notice = signal<string | null>(null);
+  /** The camera and microphone being sent, replaced with a new stream when a device changes. */
+  readonly local: Signal<MediaStream>;
 
   #local: MediaStream;
 
@@ -145,6 +147,7 @@ export class Session {
 
   constructor(room: string, name: string, local: MediaStream) {
     this.#local = local;
+    this.local = signal(local);
     this.#room = room;
     this.#name = name;
     this.mic = signal(local.getAudioTracks().length > 0);
@@ -362,6 +365,40 @@ export class Session {
       sdp: offer.sdp ?? "",
       sources: Object.fromEntries(this.#sources),
     });
+  }
+
+  /**
+   * Switches the microphone or camera to another device without renegotiating, keeping it
+   * on or off as it was. Rejects if the device cannot be opened, leaving the old one in use.
+   */
+  async useDevice(kind: "audio" | "video", deviceId: string) {
+    const old =
+      kind === "audio" ? this.#local.getAudioTracks()[0] : this.#local.getVideoTracks()[0];
+    if (!old || old.getSettings().deviceId === deviceId) {
+      return;
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      [kind]: { deviceId: { exact: deviceId } },
+    });
+    const track = kind === "audio" ? stream.getAudioTracks()[0] : stream.getVideoTracks()[0];
+    if (!track) {
+      return;
+    }
+    track.enabled = old.enabled;
+    const sender = this.#pub.getSenders().find((s) => s.track === old);
+    await sender?.replaceTrack(track);
+    this.#local.removeTrack(old);
+    this.#local.addTrack(track);
+    old.stop();
+    // A new stream object, so the local video element picks up the new track.
+    this.local.value = new MediaStream(this.#local.getTracks());
+    // The offer names the sender's first track, which the server already knows; the map
+    // needs the new ID only for a reconnect, and must not grow past the server's limit.
+    const source = this.#sources.get(old.id);
+    this.#sources.delete(old.id);
+    if (source) {
+      this.#sources.set(track.id, source);
+    }
   }
 
   setMic(on: boolean) {
