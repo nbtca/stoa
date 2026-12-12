@@ -358,3 +358,63 @@ func TestAudioPacketsReachSubscribers(t *testing.T) {
 		t.Fatal("subscriber received no audio packet within 10 s")
 	}
 }
+
+// A subscriber that leaves must stop costing the publisher's forwarding loop anything.
+func TestLeavingSubscriberIsRemovedFromTracks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	srv, err := NewServer(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(srv)
+	t.Cleanup(func() {
+		hs.Close()
+		_ = srv.Close()
+	})
+	url := "ws" + strings.TrimPrefix(hs.URL, "http")
+	a, _ := joinRoom(t, ctx, url, "a")
+	b, _ := joinRoom(t, ctx, url, "b")
+	got := subscriber(t, ctx, b)
+	publishAudio(t, ctx, a, []string{"mic"})
+	select {
+	case <-got:
+	case <-ctx.Done():
+		t.Fatal("subscriber received no audio packet")
+	}
+
+	downs := func() int {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		n := -1
+		for room := range srv.members {
+			done := make(chan struct{})
+			room.q.push(func() {
+				defer close(done)
+				for _, ts := range room.tracks {
+					for _, tr := range ts {
+						tr.mu.RLock()
+						n = len(tr.downs)
+						tr.mu.RUnlock()
+					}
+				}
+			})
+			<-done
+		}
+		return n
+	}
+	if n := downs(); n != 1 {
+		t.Fatalf("down tracks before b leaves = %d, want 1", n)
+	}
+	if err := b.Close(websocket.StatusNormalClosure, ""); err != nil {
+		t.Fatal(err)
+	}
+	readType(t, ctx, a, "peer-left")
+	deadline := time.Now().Add(2 * time.Second)
+	for downs() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("down tracks 2 s after b left = %d, want 0", downs())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

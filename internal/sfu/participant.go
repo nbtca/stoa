@@ -409,6 +409,10 @@ func (p *participant) close() {
 		return
 	}
 	p.closed = true
+	for t, sub := range p.subs {
+		t.removeDown(sub.down)
+	}
+	clear(p.subs)
 	if p.room != nil {
 		room := p.room
 		room.q.push(func() {
