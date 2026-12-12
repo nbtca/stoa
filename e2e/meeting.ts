@@ -492,6 +492,12 @@ try {
         });
         process.stderr.write(`switcher local: ${JSON.stringify(local)}\n`);
         await sleep(2000);
+        const localLater = await switcher.evaluate(
+          () =>
+            document.querySelector<HTMLVideoElement>(".tile video")?.getVideoPlaybackQuality()
+              .totalVideoFrames,
+        );
+        process.stderr.write(`2 s later: switcher local frames ${localLater}\n`);
         process.stderr.write(
           `2 s later: viewer inbound ${JSON.stringify(await rtpStats(viewer, "inbound-rtp"))}\n` +
             `switcher outbound ${JSON.stringify(await rtpStats(switcher, "outbound-rtp"))}\n`,
