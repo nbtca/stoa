@@ -5,14 +5,23 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/pion/webrtc/v4"
 )
 
-const writeTimeout = 5 * time.Second
+const (
+	writeTimeout = 5 * time.Second
+	// maxTracks bounds what one participant can publish: camera, microphone, and screen share with audio.
+	maxTracks = 4
+	// maxCloseReason is the room left for a reason in a WebSocket close frame (RFC 6455 section 5.5).
+	maxCloseReason = 123
+)
 
 // participant is one WebSocket client with a publish and a subscribe peer connection.
 // All fields after q belong to the goroutine draining q.
@@ -24,6 +33,10 @@ type participant struct {
 	out    chan []byte
 	cancel context.CancelFunc
 	q      *queue
+	// failed makes sure only the first failure sends a close frame.
+	failed atomic.Bool
+	// closing is closed once the close handshake for a failure has finished.
+	closing chan struct{}
 
 	room    *Room
 	pub     *webrtc.PeerConnection
@@ -34,18 +47,22 @@ type participant struct {
 	// renegotiate records track changes made while an offer was outstanding.
 	renegotiate bool
 	closed      bool
+	tracks      int
 }
 
-func serveParticipant(ctx context.Context, srv *Server, ws *websocket.Conn) {
-	ctx, cancel := context.WithCancel(ctx)
+func serveParticipant(readCtx context.Context, srv *Server, ws *websocket.Conn) {
+	// Cancelling the context passed to ws.Read closes the TCP connection at once, before
+	// a close frame can go out. So reads use readCtx, and ending the session cancels only ctx.
+	ctx, cancel := context.WithCancel(readCtx)
 	p := &participant{
 		id:      rand.Text()[:12],
 		srv:     srv,
 		ws:      ws,
-		out:     make(chan []byte, 64),
+		out:     make(chan []byte, 256),
 		cancel:  cancel,
 		q:       newQueue(),
 		senders: make(map[*forwardedTrack]*webrtc.RTPSender),
+		closing: make(chan struct{}),
 	}
 	go p.q.run()
 	go p.writeLoop(ctx)
@@ -53,11 +70,14 @@ func serveParticipant(ctx context.Context, srv *Server, ws *websocket.Conn) {
 		cancel()
 		p.q.push(p.close)
 		p.q.close()
+		if p.failed.Load() {
+			<-p.closing
+		}
 		_ = ws.CloseNow()
 	}()
 
 	for {
-		_, data, err := ws.Read(ctx)
+		_, data, err := ws.Read(readCtx)
 		if err != nil {
 			if websocket.CloseStatus(err) == -1 && !errors.Is(err, context.Canceled) {
 				slog.Debug("websocket read", "peer", p.id, "err", err)
@@ -65,11 +85,25 @@ func serveParticipant(ctx context.Context, srv *Server, ws *websocket.Conn) {
 			return
 		}
 		m, err := parseClientMessage(data)
-		if err != nil {
-			p.q.push(func() { p.send(Message{Type: "error", Error: err.Error()}) })
-			continue
+		// Wait for each message to be handled before reading the next, so a client
+		// that writes faster than the server handles messages is slowed by TCP flow control
+		// instead of growing the queue.
+		handled := make(chan struct{})
+		if !p.q.push(func() {
+			defer close(handled)
+			if err != nil {
+				p.send(Message{Type: "error", Error: err.Error()})
+				return
+			}
+			p.handle(m)
+		}) {
+			return
 		}
-		p.q.push(func() { p.handle(m) })
+		select {
+		case <-handled:
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 
@@ -90,7 +124,7 @@ func (p *participant) writeLoop(ctx context.Context) {
 	}
 }
 
-// send queues m for the client. A client that falls 64 messages behind is disconnected.
+// send queues m for the client. A client that falls 256 messages behind is disconnected.
 func (p *participant) send(m Message) {
 	if p.closed {
 		return
@@ -107,10 +141,22 @@ func (p *participant) send(m Message) {
 	}
 }
 
+// fail ends the session and sends err to the client as the close reason.
 func (p *participant) fail(err error) {
 	slog.Info("participant failed", "peer", p.id, "err", err)
-	p.send(Message{Type: "error", Error: err.Error()})
+	reason := err.Error()
+	if len(reason) > maxCloseReason {
+		reason = strings.ToValidUTF8(reason[:maxCloseReason], "")
+	}
+	if !p.failed.CompareAndSwap(false, true) {
+		return
+	}
 	p.cancel()
+	// Close sends the frame and waits up to 5 s for the client's reply, which ends ws.Read.
+	go func() {
+		defer close(p.closing)
+		_ = p.ws.Close(websocket.StatusPolicyViolation, reason)
+	}()
 }
 
 func (p *participant) handle(m Message) {
@@ -220,6 +266,11 @@ func (p *participant) onTrack(remote *webrtc.TrackRemote) {
 	if p.closed {
 		return
 	}
+	if p.tracks == maxTracks {
+		p.fail(fmt.Errorf("a participant can publish at most %d tracks", maxTracks))
+		return
+	}
+	p.tracks++
 	local, err := webrtc.NewTrackLocalStaticRTP(remote.Codec().RTPCodecCapability, remote.ID(), p.id)
 	if err != nil {
 		p.fail(err)
