@@ -22,7 +22,7 @@ export default defineConfig({
         cache: false,
       },
       e2e: {
-        command: "vpx e2e/meeting.ts",
+        command: "vpx e2e/probe-replace.ts",
         dependsOn: ["build:server", "web#build"],
         cache: false,
       },
