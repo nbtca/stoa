@@ -117,7 +117,9 @@ func (p *participant) writeLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case data := <-p.out:
-			wctx, done := context.WithTimeout(ctx, writeTimeout)
+			// Cancelling a context during ws.Write closes the TCP connection, which would
+			// drop the close frame fail sends. So the write is bounded only by its timeout.
+			wctx, done := context.WithTimeout(context.Background(), writeTimeout)
 			err := p.ws.Write(wctx, websocket.MessageText, data)
 			done()
 			if err != nil {
