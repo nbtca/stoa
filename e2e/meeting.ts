@@ -408,10 +408,22 @@ try {
     const viewer = others[0];
     if (viewer) {
       const start = await frames(viewer);
-      await waitFor(
-        "the switched camera's frames to keep arriving",
-        async () => (await frames(viewer)) > start + 10,
-      );
+      try {
+        await waitFor(
+          "the switched camera's frames to keep arriving",
+          async () => (await frames(viewer)) > start + 10,
+        );
+      } catch (error) {
+        const tiles = await viewer.evaluate(() =>
+          [...document.querySelectorAll<HTMLVideoElement>(".tile video")].map((v) => ({
+            frames: v.getVideoPlaybackQuality().totalVideoFrames,
+            name: v.parentElement?.querySelector("figcaption")?.textContent,
+            width: v.videoWidth,
+          })),
+        );
+        process.stderr.write(`frames from ${start}: ${JSON.stringify(tiles)}\n`);
+        throw error;
+      }
     }
     const remembered = await switcher.evaluate(() => [
       localStorage.getItem("stoa.videoinput"),
