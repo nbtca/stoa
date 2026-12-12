@@ -468,6 +468,21 @@ try {
         process.stderr.write(
           `switcher outbound: ${JSON.stringify(await rtpStats(switcher, "outbound-rtp"))}\n`,
         );
+        const local = await switcher.evaluate(() => {
+          const video = document.querySelector<HTMLVideoElement>(".tile video");
+          const stream = video?.srcObject as MediaStream | null;
+          return {
+            frames: video?.getVideoPlaybackQuality().totalVideoFrames,
+            senders: (window.stoaConnections ?? []).flatMap((pc) =>
+              pc.getSenders().map((sender) => {
+                const track = sender.track;
+                return track && { label: track.label, muted: track.muted, state: track.readyState };
+              }),
+            ),
+            tracks: stream?.getTracks().map((t) => [t.label, t.muted, t.readyState]),
+          };
+        });
+        process.stderr.write(`switcher local: ${JSON.stringify(local)}\n`);
         throw error;
       }
     }
