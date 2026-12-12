@@ -1,0 +1,138 @@
+:root {
+  color-scheme: dark light;
+  font-family: system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  background: #111214;
+  color: #e8e8ea;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+.lobby {
+  display: grid;
+  place-content: center;
+  min-height: 100dvh;
+  gap: 1.5rem;
+}
+
+.lobby h1 {
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.lobby form {
+  display: grid;
+  gap: 1rem;
+  width: min(22rem, 90vw);
+}
+
+.lobby label {
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.9rem;
+  color: #a8a9ad;
+}
+
+.lobby input {
+  padding: 0.65rem 0.8rem;
+  border: 1px solid #2c2e33;
+  border-radius: 0.5rem;
+  background: #1a1b1f;
+  color: inherit;
+}
+
+button {
+  padding: 0.65rem 1.1rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: #3b6cf6;
+  color: #fff;
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid #8aa8ff;
+  outline-offset: 2px;
+}
+
+[role="alert"] {
+  margin: 0;
+  color: #ff8a80;
+}
+
+.meeting {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  height: 100dvh;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 0.5rem;
+  padding: 0.5rem;
+  min-height: 0;
+}
+
+.tile {
+  position: relative;
+  margin: 0;
+  overflow: hidden;
+  border-radius: 0.75rem;
+  background: #1a1b1f;
+}
+
+.tile video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.tile figcaption {
+  position: absolute;
+  left: 0.5rem;
+  bottom: 0.5rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 0.4rem;
+  background: rgb(0 0 0 / 0.55);
+  font-size: 0.85rem;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 1rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid #222428;
+}
+
+.bar button {
+  background: #d9443a;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    background: #f4f4f6;
+    color: #18191b;
+  }
+  .lobby input,
+  .tile {
+    background: #fff;
+    border-color: #d8d9dd;
+  }
+}
