@@ -206,13 +206,21 @@ func TestChatFloodIsRefused(t *testing.T) {
 	for range chatBurst + 1 {
 		write(t, ctx, a, Message{Type: "chat", Text: "x"})
 	}
-	for range chatBurst {
-		if m := read(t, ctx, a); m.Type != "chat" {
-			t.Fatalf("message within the burst: type = %q, want chat", m.Type)
+	// The error comes straight from the sender's actor while chat goes through the room,
+	// so the two can arrive in either order.
+	chats, refused := 0, 0
+	for range chatBurst + 1 {
+		switch m := read(t, ctx, a); {
+		case m.Type == "chat":
+			chats++
+		case m.Type == "error" && strings.Contains(m.Error, "too fast"):
+			refused++
+		default:
+			t.Fatalf("unexpected message %+v", m)
 		}
 	}
-	if m := read(t, ctx, a); m.Type != "error" || !strings.Contains(m.Error, "too fast") {
-		t.Errorf("message over the burst: got %+v, want a too-fast error", m)
+	if chats != chatBurst || refused != 1 {
+		t.Errorf("after %d messages: %d relayed and %d refused, want %d and 1", chatBurst+1, chats, refused, chatBurst)
 	}
 }
 
