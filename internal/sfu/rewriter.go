@@ -7,6 +7,10 @@ type rewriter struct {
 	started bool
 	// src is the source being forwarded and target the one to switch to.
 	src, target int
+	// startSeq is the source sequence number of the keyframe src started at. Older
+	// packets of src are dropped: they cannot be decoded, and after a switch their
+	// rewritten numbers would collide with packets the previous source already sent.
+	startSeq uint16
 
 	// Offsets added to the current source's values to get outgoing values.
 	seqOff, pidOff uint16
@@ -43,7 +47,8 @@ func (w *rewriter) next(src int, seq uint16, ts uint32, d *vp8Descriptor, keyfra
 		}
 		w.started = true
 		w.src = src
-	} else if src != w.src {
+		w.startSeq = seq
+	} else if src != w.src || int16(seq-w.startSeq) < 0 {
 		return out{}, false
 	}
 
@@ -74,6 +79,7 @@ func (w *rewriter) switchTo(src int, seq uint16, ts uint32, d *vp8Descriptor) {
 	}
 	w.started = true
 	w.src = src
+	w.startSeq = seq
 	if !w.sent {
 		return
 	}

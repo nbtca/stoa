@@ -96,3 +96,28 @@ func TestRewriterSequenceWraps(t *testing.T) {
 		t.Errorf("seq after 65535 = %d, want 0", first.seq)
 	}
 }
+
+// A packet of the new source older than the keyframe it switched at would reuse numbers
+// the old source already sent, so it must be dropped.
+func TestRewriterDropsNewSourcePacketsFromBeforeSwitch(t *testing.T) {
+	w := &rewriter{target: 0}
+	send(w, pkt{src: 0, seq: 100, ts: 9000, pid: 40, keyframe: true})
+	send(w, pkt{src: 0, seq: 101, ts: 12000, pid: 41})
+	w.target = 1
+	send(w, pkt{src: 1, seq: 7001, ts: 503000, pid: 901, keyframe: true})
+	if o, ok := send(w, pkt{src: 1, seq: 7000, ts: 500000, pid: 900}); ok {
+		t.Errorf("late packet 7000 after switching at 7001 was sent as %+v, want dropped", o)
+	}
+	if o, ok := send(w, pkt{src: 1, seq: 7002, ts: 506000, pid: 902}); !ok || o.seq != 103 {
+		t.Errorf("packet after the switch = %+v %v, want seq 103", o, ok)
+	}
+}
+
+// The same holds for the first keyframe: earlier packets of that source cannot be decoded.
+func TestRewriterDropsPacketsFromBeforeStart(t *testing.T) {
+	w := &rewriter{target: 0}
+	send(w, pkt{src: 0, seq: 50, ts: 3000, keyframe: true})
+	if o, ok := send(w, pkt{src: 0, seq: 49, ts: 0}); ok {
+		t.Errorf("packet 49 from before the first keyframe 50 was sent as %+v, want dropped", o)
+	}
+}
