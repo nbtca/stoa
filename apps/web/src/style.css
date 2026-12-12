@@ -75,8 +75,73 @@ input:focus-visible {
 
 .meeting {
   display: grid;
-  grid-template-rows: 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
   height: 100dvh;
+}
+
+.meeting.with-chat {
+  grid-template-columns: minmax(0, 1fr) 20rem;
+}
+
+.meeting .bar {
+  grid-column: 1 / -1;
+}
+
+.chat {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  border-left: 1px solid #222428;
+}
+
+.chat ol {
+  margin: 0;
+  padding: 0.75rem;
+  overflow-y: auto;
+  list-style: none;
+  display: grid;
+  align-content: start;
+  gap: 0.6rem;
+}
+
+.chat li p {
+  margin: 0.15rem 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.chat .from {
+  font-size: 0.8rem;
+  color: #a8a9ad;
+}
+
+.chat li.mine .from {
+  color: #8aa8ff;
+}
+
+.chat form {
+  padding: 0.75rem;
+  border-top: 1px solid #222428;
+}
+
+.chat input {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #2c2e33;
+  border-radius: 0.5rem;
+  background: #1a1b1f;
+  color: inherit;
+}
+
+@media (max-width: 720px) {
+  .meeting.with-chat {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr) auto;
+  }
+  .chat {
+    border-left: 0;
+    border-top: 1px solid #222428;
+  }
 }
 
 .grid {
@@ -109,6 +174,7 @@ input:focus-visible {
   padding: 0.2rem 0.5rem;
   border-radius: 0.4rem;
   background: rgb(0 0 0 / 0.55);
+  color: #fff;
   font-size: 0.85rem;
 }
 
@@ -121,8 +187,25 @@ input:focus-visible {
   border-top: 1px solid #222428;
 }
 
-.bar button {
+.bar button.leave {
   background: #d9443a;
+}
+
+.bar button.secondary {
+  background: #2c2e33;
+}
+
+.bar button.secondary[aria-pressed="true"] {
+  background: #3b6cf6;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.tile .hand {
+  margin-right: 0.35rem;
 }
 
 @media (prefers-color-scheme: light) {
@@ -131,8 +214,18 @@ input:focus-visible {
     color: #18191b;
   }
   .lobby input,
+  .chat input,
   .tile {
     background: #fff;
     border-color: #d8d9dd;
+  }
+  .bar,
+  .chat,
+  .chat form {
+    border-color: #d8d9dd;
+  }
+  .bar button.secondary {
+    background: #dcdde1;
+    color: #18191b;
   }
 }

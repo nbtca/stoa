@@ -5,8 +5,21 @@ import type { Layer } from "./layers.ts";
 export type Peer = {
   id: string;
   name: string;
+  hand: boolean;
   stream: MediaStream | null;
 };
+
+export type ChatMessage = {
+  /** Increases with each message, for use as a list key. */
+  seq: number;
+  from: string;
+  name: string;
+  text: string;
+  mine: boolean;
+};
+
+// Keeps memory bounded in long meetings.
+const maxChatMessages = 500;
 
 // Firefox needs a different simulcast setup (no rid without simulcast, no encoding.active),
 // so it publishes a single encoding for now.
@@ -19,11 +32,18 @@ const cameraEncodings: Array<RTCRtpEncodingParameters> = [
 ];
 
 type ServerMessage =
-  | { type: "joined"; id: string; room: string; peers?: Array<{ id: string; name: string }> }
+  | {
+      type: "joined";
+      id: string;
+      room: string;
+      peers?: Array<{ id: string; name: string; hand?: boolean }>;
+    }
   | { type: "peer-joined"; id: string; name: string }
   | { type: "peer-left"; id: string }
   | { type: "offer"; target: "sub"; sdp: string }
   | { type: "answer"; target: "pub"; sdp: string }
+  | { type: "chat"; id: string; name: string; text: string }
+  | { type: "hand"; id: string; hand: boolean }
   | { type: "error"; error: string };
 
 export type SessionState = "connecting" | "joined" | "closed";
@@ -33,6 +53,11 @@ export class Session {
   readonly state = signal<SessionState>("connecting");
   readonly error = signal<string | null>(null);
   readonly peers = signal<ReadonlyMap<string, Peer>>(new Map());
+  readonly chat = signal<ReadonlyArray<ChatMessage>>([]);
+  readonly hand = signal(false);
+
+  #id = "";
+  #chatSeq = 0;
 
   #ws: WebSocket;
   #pub = new RTCPeerConnection();
@@ -96,7 +121,15 @@ export class Session {
     }
   }
 
-  #send(message: Record<string, string | number>) {
+  sendChat(text: string) {
+    this.#send({ type: "chat", text });
+  }
+
+  setHand(raised: boolean) {
+    this.#send({ type: "hand", hand: raised });
+  }
+
+  #send(message: Record<string, string | number | boolean>) {
     this.#ws.send(JSON.stringify(message));
   }
 
@@ -111,9 +144,10 @@ export class Session {
     switch (message.type) {
       case "joined": {
         const peers = new Map<string, Peer>();
-        for (const { id, name } of message.peers ?? []) {
-          peers.set(id, { id, name, stream: null });
+        for (const { id, name, hand } of message.peers ?? []) {
+          peers.set(id, { id, name, hand: hand ?? false, stream: null });
         }
+        this.#id = message.id;
         this.peers.value = peers;
         this.state.value = "joined";
         const offer = await this.#pub.createOffer();
@@ -125,6 +159,7 @@ export class Session {
         this.peers.value = new Map(this.peers.value).set(message.id, {
           id: message.id,
           name: message.name,
+          hand: false,
           stream: null,
         });
         break;
@@ -144,6 +179,24 @@ export class Session {
         this.#send({ type: "answer", target: "sub", sdp: answer.sdp ?? "" });
         break;
       }
+      case "chat": {
+        const entry: ChatMessage = {
+          seq: this.#chatSeq++,
+          from: message.id,
+          name: message.name,
+          text: message.text,
+          mine: message.id === this.#id,
+        };
+        this.chat.value = [...this.chat.value.slice(1 - maxChatMessages), entry];
+        break;
+      }
+      case "hand":
+        if (message.id === this.#id) {
+          this.hand.value = message.hand;
+        } else {
+          this.#updatePeer(message.id, (peer) => ({ ...peer, hand: message.hand }));
+        }
+        break;
       case "error":
         this.error.value = message.error;
         break;

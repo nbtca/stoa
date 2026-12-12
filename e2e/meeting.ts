@@ -127,6 +127,39 @@ try {
     process.stderr.write(`ok: tiles switched from 160 to 640 pixels wide\n`);
   }
 
+  const [sender, ...receivers] = pages;
+  if (sender) {
+    await sender.getByRole("button", { name: "聊天" }).click();
+    const input = sender.getByLabel("聊天消息");
+    await input.fill("大家好");
+    await input.press("Enter");
+    await sender.getByRole("button", { name: "举手" }).click();
+    for (const page of receivers) {
+      await page.getByRole("button", { name: "聊天" }).click();
+    }
+    await waitFor("chat and raised hand to reach every peer", async () => {
+      const seen = await Promise.all(
+        receivers.map((page) =>
+          page.evaluate(
+            () =>
+              [...document.querySelectorAll(".chat li p")].some(
+                (p) => p.textContent === "大家好",
+              ) && document.querySelectorAll(".tile .hand").length === 1,
+          ),
+        ),
+      );
+      return seen.every(Boolean);
+    });
+    await sender.getByRole("button", { name: "放下手" }).click();
+    await waitFor("lowered hand to reach every peer", async () => {
+      const counts = await Promise.all(
+        receivers.map((page) => page.locator(".tile .hand").count()),
+      );
+      return counts.every((n) => n === 0);
+    });
+    process.stderr.write("ok: chat and raised hand reached every peer\n");
+  }
+
   await pages[0]?.getByRole("button", { name: "离开" }).click();
   const leftDeadline = Date.now() + 5000;
   let remaining: Array<Stats> = [];

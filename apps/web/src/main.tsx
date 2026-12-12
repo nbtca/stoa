@@ -2,12 +2,13 @@ import { signal } from "@preact/signals";
 import { render } from "preact";
 import { useCallback, useEffect, useRef } from "preact/hooks";
 import { type Layer, watchLayer } from "./layers.ts";
-import { type Peer, Session } from "./session.ts";
+import { type ChatMessage, type Peer, Session } from "./session.ts";
 import "./style.css";
 
 const session = signal<Session | null>(null);
 const localStream = signal<MediaStream | null>(null);
 const joinError = signal<string | null>(null);
+const chatOpen = signal(false);
 
 function roomFromPath(): string {
   const match = /^\/r\/([a-z0-9][a-z0-9-]{0,62})$/.exec(location.pathname);
@@ -33,6 +34,7 @@ function leave() {
   }
   session.value = null;
   localStream.value = null;
+  chatOpen.value = false;
 }
 
 function Video({
@@ -58,11 +60,13 @@ function Video({
 }
 
 function Tile({
+  hand,
   label,
   muted,
   onLayer,
   stream,
 }: {
+  hand: boolean;
   label: string;
   muted: boolean;
   onLayer?: ((layer: Layer) => void) | undefined;
@@ -71,14 +75,23 @@ function Tile({
   return (
     <figure className="tile">
       <Video muted={muted} onLayer={onLayer} stream={stream} />
-      <figcaption>{label}</figcaption>
+      <figcaption>
+        {hand && (
+          <span aria-label="举手" className="hand" role="img">
+            ✋
+          </span>
+        )}
+        {label}
+      </figcaption>
     </figure>
   );
 }
 
 function RemoteTile({ current, peer }: { current: Session; peer: Peer }) {
   const onLayer = useCallback((layer: Layer) => current.setLayer(peer, layer), [current, peer]);
-  return <Tile label={peer.name} muted={false} onLayer={onLayer} stream={peer.stream} />;
+  return (
+    <Tile hand={peer.hand} label={peer.name} muted={false} onLayer={onLayer} stream={peer.stream} />
+  );
 }
 
 function onSubmit(event: SubmitEvent) {
@@ -114,22 +127,93 @@ function Lobby() {
   );
 }
 
+function ChatEntry({ message }: { message: ChatMessage }) {
+  return (
+    <li className={message.mine ? "mine" : undefined}>
+      <span className="from">{message.mine ? "我" : message.name}</span>
+      <p>{message.text}</p>
+    </li>
+  );
+}
+
+function Chat({ current }: { current: Session }) {
+  const list = useRef<HTMLOListElement>(null);
+  const messages = current.chat.value;
+  useEffect(() => {
+    list.current?.lastElementChild?.scrollIntoView({ block: "end" });
+  }, [messages]);
+  const send = useCallback(
+    (event: SubmitEvent) => {
+      event.preventDefault();
+      const form = event.currentTarget as HTMLFormElement;
+      const input = form.elements.namedItem("text") as HTMLInputElement;
+      const text = input.value.trim();
+      if (text) {
+        current.sendChat(text);
+        form.reset();
+      }
+    },
+    [current],
+  );
+  return (
+    <aside aria-label="聊天" className="chat">
+      <ol ref={list}>
+        {messages.map((message) => (
+          <ChatEntry key={message.seq} message={message} />
+        ))}
+      </ol>
+      <form onSubmit={send}>
+        <input
+          aria-label="聊天消息"
+          autoComplete="off"
+          disabled={current.state.value !== "joined"}
+          maxLength={2000}
+          name="text"
+          placeholder="发送消息"
+        />
+      </form>
+    </aside>
+  );
+}
+
 function Meeting({ current }: { current: Session }) {
   const peers: Array<Peer> = [...current.peers.value.values()];
   const count = peers.length + 1;
   const columns = Math.ceil(Math.sqrt(count));
+  const joined = current.state.value === "joined";
+  const hand = current.hand.value;
   return (
-    <main className="meeting">
+    <main className={chatOpen.value ? "meeting with-chat" : "meeting"}>
       <section className="grid" style={{ "--columns": columns }}>
-        <Tile label="我" muted stream={localStream.value} />
+        <Tile hand={hand} label="我" muted stream={localStream.value} />
         {peers.map((peer) => (
           <RemoteTile current={current} key={peer.id} peer={peer} />
         ))}
       </section>
+      {chatOpen.value && <Chat current={current} />}
       <footer className="bar">
         {current.error.value && <p role="alert">{current.error.value}</p>}
         <span>{count} 人</span>
-        <button onClick={leave} type="button">
+        <button
+          aria-pressed={hand}
+          className="secondary"
+          disabled={!joined}
+          onClick={() => current.setHand(!hand)}
+          type="button"
+        >
+          {hand ? "放下手" : "举手"}
+        </button>
+        <button
+          aria-pressed={chatOpen.value}
+          className="secondary"
+          onClick={() => {
+            chatOpen.value = !chatOpen.value;
+          }}
+          type="button"
+        >
+          聊天
+        </button>
+        <button className="leave" onClick={leave} type="button">
           离开
         </button>
       </footer>
