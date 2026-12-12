@@ -1,10 +1,22 @@
 import { signal } from "@preact/signals";
 
+import type { Layer } from "./layers.ts";
+
 export type Peer = {
   id: string;
   name: string;
   stream: MediaStream | null;
 };
+
+// Firefox needs a different simulcast setup (no rid without simulcast, no encoding.active),
+// so it publishes a single encoding for now.
+const simulcast = !/firefox/i.test(navigator.userAgent);
+
+// Ordered low to high; the server maps rid "l" to layer 0 and "h" to layer 1.
+const cameraEncodings: Array<RTCRtpEncodingParameters> = [
+  { rid: "l", scaleResolutionDownBy: 4, maxBitrate: 150_000 },
+  { rid: "h", maxBitrate: 1_200_000 },
+];
 
 type ServerMessage =
   | { type: "joined"; id: string; room: string; peers?: Array<{ id: string; name: string }> }
@@ -28,7 +40,11 @@ export class Session {
 
   constructor(room: string, name: string, local: MediaStream) {
     for (const track of local.getTracks()) {
-      this.#pub.addTransceiver(track, { direction: "sendonly", streams: [local] });
+      const init: RTCRtpTransceiverInit = { direction: "sendonly", streams: [local] };
+      if (track.kind === "video" && simulcast) {
+        init.sendEncodings = cameraEncodings;
+      }
+      this.#pub.addTransceiver(track, init);
     }
     this.#sub.ontrack = ({ streams }) => {
       const stream = streams[0];
@@ -72,7 +88,15 @@ export class Session {
     this.close();
   }
 
-  #send(message: Record<string, string>) {
+  /** Asks the server for one simulcast layer of a peer's camera video. */
+  setLayer(peer: Peer, layer: Layer) {
+    const track = peer.stream?.getVideoTracks()[0];
+    if (track && this.#ws.readyState === WebSocket.OPEN) {
+      this.#send({ type: "layer", id: peer.id, track: track.id, layer });
+    }
+  }
+
+  #send(message: Record<string, string | number>) {
     this.#ws.send(JSON.stringify(message));
   }
 

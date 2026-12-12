@@ -33,6 +33,17 @@ async function waitForServer() {
   throw new Error(`server did not answer at ${base}`);
 }
 
+async function waitFor(what: string, check: () => Promise<boolean>) {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if (await check()) {
+      return;
+    }
+    await sleep(250);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
 type Stats = { audioTracks: number; tiles: number; videoTracks: number };
 
 // Reads inbound RTP counters from every remote <video> element's peer connection.
@@ -92,6 +103,28 @@ try {
   });
   if (!last.every((s) => s.tiles === want && s.videoTracks === want && s.audioTracks === want)) {
     throw new Error(`expected every peer to receive video and audio from ${want} others`);
+  }
+
+  // Chromium's fake camera is 640x480 and the client sends it at full size and at a quarter.
+  // Tiles narrower than 480 device pixels must receive the quarter-size layer, and a wider
+  // tile must switch to full size.
+  const viewer = pages.at(-1);
+  if (viewer) {
+    const widths = () =>
+      viewer.evaluate(() =>
+        [...document.querySelectorAll<HTMLVideoElement>(".tile video")]
+          .slice(1)
+          .map((v) => v.videoWidth),
+      );
+    await viewer.setViewportSize({ width: 800, height: 600 });
+    await waitFor("small tiles to receive the low layer", async () =>
+      (await widths()).every((w) => w === 160),
+    );
+    await viewer.setViewportSize({ width: 2400, height: 1600 });
+    await waitFor("wide tiles to receive the high layer", async () =>
+      (await widths()).every((w) => w === 640),
+    );
+    process.stderr.write(`ok: tiles switched from 160 to 640 pixels wide\n`);
   }
 
   await pages[0]?.getByRole("button", { name: "离开" }).click();

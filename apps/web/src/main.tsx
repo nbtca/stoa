@@ -1,6 +1,7 @@
 import { signal } from "@preact/signals";
 import { render } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useCallback, useEffect, useRef } from "preact/hooks";
+import { type Layer, watchLayer } from "./layers.ts";
 import { type Peer, Session } from "./session.ts";
 import "./style.css";
 
@@ -34,31 +35,50 @@ function leave() {
   localStream.value = null;
 }
 
-function Video({ stream, muted }: { muted: boolean; stream: MediaStream | null }) {
+function Video({
+  muted,
+  onLayer,
+  stream,
+}: {
+  muted: boolean;
+  onLayer?: ((layer: Layer) => void) | undefined;
+  stream: MediaStream | null;
+}) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     if (ref.current) {
       ref.current.srcObject = stream;
     }
   }, [stream]);
+  useEffect(() => {
+    const el = ref.current;
+    return el && onLayer && stream ? watchLayer(el, onLayer) : undefined;
+  }, [onLayer, stream]);
   return <video autoPlay muted={muted} playsInline ref={ref} />;
 }
 
 function Tile({
   label,
   muted,
+  onLayer,
   stream,
 }: {
   label: string;
   muted: boolean;
+  onLayer?: ((layer: Layer) => void) | undefined;
   stream: MediaStream | null;
 }) {
   return (
     <figure className="tile">
-      <Video muted={muted} stream={stream} />
+      <Video muted={muted} onLayer={onLayer} stream={stream} />
       <figcaption>{label}</figcaption>
     </figure>
   );
+}
+
+function RemoteTile({ current, peer }: { current: Session; peer: Peer }) {
+  const onLayer = useCallback((layer: Layer) => current.setLayer(peer, layer), [current, peer]);
+  return <Tile label={peer.name} muted={false} onLayer={onLayer} stream={peer.stream} />;
 }
 
 function onSubmit(event: SubmitEvent) {
@@ -103,7 +123,7 @@ function Meeting({ current }: { current: Session }) {
       <section className="grid" style={{ "--columns": columns }}>
         <Tile label="我" muted stream={localStream.value} />
         {peers.map((peer) => (
-          <Tile key={peer.id} label={peer.name} muted={false} stream={peer.stream} />
+          <RemoteTile current={current} key={peer.id} peer={peer} />
         ))}
       </section>
       <footer className="bar">
