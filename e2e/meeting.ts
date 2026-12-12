@@ -418,6 +418,7 @@ try {
 
   const switcher = pages[1];
   if (switcher) {
+    const openedFor = await switcher.evaluate(() => performance.now());
     const localLabels = () =>
       switcher.evaluate(() => {
         const video = document.querySelector<HTMLVideoElement>(".tile video");
@@ -498,6 +499,20 @@ try {
               .totalVideoFrames,
         );
         process.stderr.write(`2 s later: switcher local frames ${localLater}\n`);
+        const encoded = async () =>
+          (await rtpStats(switcher, "outbound-rtp")).reduce(
+            (n, r) => n + Number(r.framesEncoded ?? 0),
+            0,
+          );
+        const stalledAt = await encoded();
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 60_000 && (await encoded()) === stalledAt) {
+          await sleep(500);
+        }
+        process.stderr.write(
+          `encoding ${(await encoded()) === stalledAt ? "never resumed" : "resumed"} after ${(Date.now() - waitStart) / 1000} s more; ` +
+            `the first camera had been open about ${Math.round(openedFor / 1000)} s at the switch\n`,
+        );
         process.stderr.write(
           `2 s later: viewer inbound ${JSON.stringify(await rtpStats(viewer, "inbound-rtp"))}\n` +
             `switcher outbound ${JSON.stringify(await rtpStats(switcher, "outbound-rtp"))}\n`,
