@@ -31,6 +31,10 @@ type Message struct {
 	Recording bool `json:"recording,omitempty"`
 	// Text is a chat message.
 	Text string `json:"text,omitempty"`
+	// Resume in a joined message is a secret for this session. A later join that carries
+	// it takes over this session's place in the room, ending it at once, so a client that
+	// lost its connection does not appear twice.
+	Resume string `json:"resume,omitempty"`
 	// Hand is whether the participant named by ID has a raised hand.
 	Hand  *bool  `json:"hand,omitempty"`
 	Error string `json:"error,omitempty"`
@@ -50,8 +54,9 @@ const (
 	targetPub = "pub"
 	targetSub = "sub"
 
-	maxNameLen = 64
-	maxChatLen = 2000
+	maxNameLen   = 64
+	maxResumeLen = 64
+	maxChatLen   = 2000
 )
 
 const (
@@ -93,6 +98,9 @@ func parseClientMessage(data []byte) (Message, error) {
 		}
 		if m.Name == "" || utf8.RuneCountInString(m.Name) > maxNameLen {
 			return m, fmt.Errorf("name must be 1 to %d characters", maxNameLen)
+		}
+		if len(m.Resume) > maxResumeLen {
+			return m, fmt.Errorf("resume must be at most %d bytes", maxResumeLen)
 		}
 	case "offer":
 		if m.Target != targetPub || m.SDP == "" {

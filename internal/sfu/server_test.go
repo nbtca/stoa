@@ -19,10 +19,17 @@ import (
 
 func newTestServer(t *testing.T) string {
 	t.Helper()
+	return newTestServerWith(t, func(*Server) {})
+}
+
+// newTestServerWith lets a test change the server before it handles any request.
+func newTestServerWith(t *testing.T, change func(*Server)) string {
+	t.Helper()
 	srv, err := NewServer(Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	change(srv)
 	hs := httptest.NewServer(srv)
 	t.Cleanup(func() {
 		hs.Close()
@@ -708,5 +715,68 @@ func TestRoomWithoutRecordingRecordsNothing(t *testing.T) {
 	case s := <-sinks:
 		t.Errorf("recording started for %+v in a room that does not record", s.info)
 	default:
+	}
+}
+
+func joinWith(t *testing.T, ctx context.Context, url string, m Message) (*websocket.Conn, Message) {
+	t.Helper()
+	ws := dial(t, ctx, url)
+	write(t, ctx, ws, m)
+	return ws, readType(t, ctx, ws, "joined")
+}
+
+func TestReconnectReplacesTheOldSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url := newTestServer(t)
+	old, joinedOld := joinRoom(t, ctx, url, "a")
+	if joinedOld.Resume == "" {
+		t.Fatal("joined message has no resume secret")
+	}
+	b, _ := joinRoom(t, ctx, url, "b")
+
+	_, joinedNew := joinWith(t, ctx, url, Message{Type: "join", Room: "r", Name: "a", Resume: joinedOld.Resume})
+	if len(joinedNew.Peers) != 1 || joinedNew.Peers[0].Name != "b" {
+		t.Errorf("reconnected client sees peers %+v, want only b", joinedNew.Peers)
+	}
+	if joinedNew.Resume == "" || joinedNew.Resume == joinedOld.Resume {
+		t.Errorf("reconnected client got resume %q, want a new secret", joinedNew.Resume)
+	}
+	if left := readType(t, ctx, b, "peer-left"); left.ID != joinedOld.ID {
+		t.Errorf("b saw %s leave, want the old session %s", left.ID, joinedOld.ID)
+	}
+	if joined := readType(t, ctx, b, "peer-joined"); joined.ID != joinedNew.ID {
+		t.Errorf("b saw %s join, want the new session %s", joined.ID, joinedNew.ID)
+	}
+	if reason := closeReason(t, ctx, old); reason != reasonReplaced {
+		t.Errorf("old session close reason = %q, want %q", reason, reasonReplaced)
+	}
+}
+
+func TestWrongResumeSecretReplacesNobody(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := newTestServer(t)
+	joinRoom(t, ctx, url, "a")
+	_, joined := joinWith(t, ctx, url, Message{Type: "join", Room: "r", Name: "x", Resume: "not-a-secret"})
+	if len(joined.Peers) != 1 || joined.Peers[0].Name != "a" {
+		t.Errorf("peers = %+v, want a still in the room", joined.Peers)
+	}
+}
+
+func TestUnresponsiveClientLeavesTheRoom(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url := newTestServerWith(t, func(s *Server) {
+		s.pingInterval = 100 * time.Millisecond
+		s.pingTimeout = 200 * time.Millisecond
+	})
+	// A client answers pings only while it reads, so one that stops reading looks like
+	// a lost connection.
+	_, joinedGone := joinRoom(t, ctx, url, "gone")
+	b, _ := joinRoom(t, ctx, url, "b")
+	// b must keep reading for its own pings to be answered.
+	if left := readType(t, ctx, b, "peer-left"); left.ID != joinedGone.ID {
+		t.Errorf("b saw %s leave, want %s", left.ID, joinedGone.ID)
 	}
 }

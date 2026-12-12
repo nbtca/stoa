@@ -27,6 +27,13 @@ const (
 	chatInterval = time.Second
 )
 
+// A client that does not answer a ping within pingTimeout is disconnected, so a lost
+// connection frees its place in the room within pingInterval plus pingTimeout.
+const (
+	pingInterval = 15 * time.Second
+	pingTimeout  = 15 * time.Second
+)
+
 // participant is one WebSocket client with a publish and a subscribe peer connection.
 // All fields after q belong to the goroutine draining q.
 type participant struct {
@@ -43,6 +50,8 @@ type participant struct {
 	closing chan struct{}
 	admit   func(room string) (Admission, error)
 	access  Admission
+	// resume is the secret a reconnecting client presents to take over this session.
+	resume string
 
 	room *Room
 	pub  *webrtc.PeerConnection
@@ -77,9 +86,19 @@ func serveParticipant(readCtx context.Context, srv *Server, ws *websocket.Conn, 
 		subs:      make(map[*track]subscription),
 		closing:   make(chan struct{}),
 		admit:     admit,
+		resume:    rand.Text(),
 	}
 	go p.q.run()
 	go p.writeLoop(ctx)
+	go func() {
+		<-ctx.Done()
+		// fail closes the connection itself after sending its reason. Any other end, such
+		// as a failed peer connection, must close it here, or ws.Read below keeps waiting
+		// on a client that may be gone.
+		if !p.failed.Load() {
+			_ = ws.CloseNow()
+		}
+	}()
 	defer func() {
 		cancel()
 		p.q.push(p.close)
@@ -122,10 +141,21 @@ func serveParticipant(readCtx context.Context, srv *Server, ws *websocket.Conn, 
 }
 
 func (p *participant) writeLoop(ctx context.Context) {
+	ping := time.NewTicker(p.srv.pingInterval)
+	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-ping.C:
+			pctx, done := context.WithTimeout(ctx, p.srv.pingTimeout)
+			err := p.ws.Ping(pctx)
+			done()
+			if err != nil {
+				slog.Info("client stopped answering pings", "peer", p.id, "err", err)
+				p.cancel()
+				return
+			}
 		case data := <-p.out:
 			// Cancelling a context during ws.Write closes the TCP connection, which would
 			// drop the close frame fail sends. So the write is bounded only by its timeout.
@@ -275,7 +305,7 @@ func (p *participant) join(m Message) {
 		p.name = access.Name
 	}
 	p.room = p.srv.acquire(m.Room, access.Recording)
-	p.room.q.push(func() { p.room.join(p) })
+	p.room.q.push(func() { p.room.join(p, m.Resume) })
 }
 
 func (p *participant) newPeerConnection(target string) (*webrtc.PeerConnection, error) {

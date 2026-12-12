@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/pion/ice/v4"
@@ -80,6 +81,9 @@ type Server struct {
 	members map[*Room]int
 	admit   func(r *http.Request, room string) (Admission, error)
 	record  func(TrackInfo) (Sink, error)
+	// pingInterval and pingTimeout are fixed before the server handles a request.
+	pingInterval time.Duration
+	pingTimeout  time.Duration
 }
 
 // NewServer listens on cfg.ICEPort and returns a server ready to accept connections.
@@ -116,16 +120,18 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		pubAPI:  pubAPI,
-		subAPI:  subAPI,
-		udp:     udp,
-		udpMux:  udpMux,
-		tcp:     tcp,
-		tcpMux:  tcpMux,
-		rooms:   make(map[string]*Room),
-		members: make(map[*Room]int),
-		admit:   cfg.Admit,
-		record:  cfg.Record,
+		pubAPI:       pubAPI,
+		subAPI:       subAPI,
+		udp:          udp,
+		udpMux:       udpMux,
+		tcp:          tcp,
+		tcpMux:       tcpMux,
+		rooms:        make(map[string]*Room),
+		members:      make(map[*Room]int),
+		admit:        cfg.Admit,
+		record:       cfg.Record,
+		pingInterval: pingInterval,
+		pingTimeout:  pingTimeout,
 	}, nil
 }
 

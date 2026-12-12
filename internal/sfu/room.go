@@ -2,6 +2,7 @@ package sfu
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"strings"
 	"time"
 )
@@ -41,7 +42,18 @@ func (r *Room) info(p *participant) PeerInfo {
 	return PeerInfo{ID: p.id, Name: p.name, Hand: hand, Verified: p.access.User != "", Moderator: p.access.Moderator}
 }
 
-func (r *Room) join(p *participant) {
+// join adds p to the room. If resume is the secret of a participant already in the room,
+// that participant leaves first.
+func (r *Room) join(p *participant, resume string) {
+	if resume != "" {
+		for old := range r.peers {
+			if subtle.ConstantTimeCompare([]byte(old.resume), []byte(resume)) == 1 {
+				r.leave(old)
+				old.q.push(func() { old.removed(reasonReplaced) })
+				break
+			}
+		}
+	}
 	peers := make([]PeerInfo, 0, len(r.peers))
 	self := r.info(p)
 	for other := range r.peers {
@@ -50,7 +62,10 @@ func (r *Room) join(p *participant) {
 	}
 	r.peers[p] = struct{}{}
 	p.q.push(func() {
-		p.send(Message{Type: "joined", ID: p.id, Room: r.name, Peers: peers, Self: &self, Recording: r.recording})
+		p.send(Message{
+			Type: "joined", ID: p.id, Room: r.name, Peers: peers, Self: &self,
+			Recording: r.recording, Resume: p.resume,
+		})
 	})
 	for _, ts := range r.tracks {
 		for _, t := range ts {
@@ -123,6 +138,8 @@ func (r *Room) setHand(p *participant, raised bool) {
 const (
 	reasonRemoved = "removed by the moderator"
 	reasonEnded   = "the moderator ended the meeting"
+	// reasonReplaced ends a session whose client reconnected with its resume secret.
+	reasonReplaced = "replaced by a new connection"
 )
 
 func (r *Room) moderate(by *participant, action, target string) {
