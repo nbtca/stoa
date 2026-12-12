@@ -113,3 +113,27 @@ func TestFailedSaveKeepsMemoryAndFileInStep(t *testing.T) {
 		t.Error("room exists in memory although saving it failed")
 	}
 }
+
+func TestOnlyTheOwnerSetsRecording(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rooms.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Create(Room{Name: "team", Owner: "u1"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.SetRecord("team", "u2", true); ok || err != nil {
+		t.Errorf("set by another person = %v %v, want false nil", ok, err)
+	}
+	if ok, err := s.SetRecord("team", "u1", true); !ok || err != nil {
+		t.Errorf("set by the owner = %v %v, want true nil", ok, err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := s.Get("team"); !r.Record {
+		t.Error("recording setting was not saved")
+	}
+}

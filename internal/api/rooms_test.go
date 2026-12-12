@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/m1ngsama/stoa/internal/auth"
+	"github.com/m1ngsama/stoa/internal/record"
 	"github.com/m1ngsama/stoa/internal/store"
 )
 
@@ -18,6 +19,7 @@ const origin = "https://meet.example"
 type fixture struct {
 	mux *http.ServeMux
 	a   *auth.Auth
+	rec *record.Recordings
 }
 
 func newFixture(t *testing.T) fixture {
@@ -30,9 +32,13 @@ func newFixture(t *testing.T) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rec, err := record.Open(filepath.Join(t.TempDir(), "recordings"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
-	(&Rooms{Auth: a, Store: s, Origin: origin, Now: time.Now}).Register(mux)
-	return fixture{mux: mux, a: a}
+	(&Rooms{Auth: a, Store: s, Recordings: rec, Origin: origin, Now: time.Now}).Register(mux)
+	return fixture{mux: mux, a: a, rec: rec}
 }
 
 // do sends a request as sub (or as a guest when sub is empty) from Stoa's own origin.
@@ -127,5 +133,84 @@ func TestListAndDeleteAreTheOwners(t *testing.T) {
 	}
 	if w := f.do("GET", "/api/rooms/a", "", ""); w.Code != http.StatusNotFound {
 		t.Errorf("lookup after delete = %d, want 404", w.Code)
+	}
+}
+
+func TestRecordingsAreTheOwners(t *testing.T) {
+	f := newFixture(t)
+	f.do("POST", "/api/rooms", "u1", `{"name":"team","title":"a","record":true}`)
+	var got RoomInfo
+	if err := json.Unmarshal(f.do("GET", "/api/rooms/team", "", "").Body.Bytes(), &got); err != nil || !got.Record || got.Mine {
+		t.Fatalf("guest sees %+v, want record true and mine false", got)
+	}
+	s, err := f.rec.Start("team", "m1", "mic", "microphone", "u2", "Ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Write(1, 0, []byte{0xfc, 0xff, 0xfe})
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, who := range []string{"", "u2"} {
+		if w := f.do("GET", "/api/rooms/team/recordings", who, ""); w.Code == http.StatusOK {
+			t.Errorf("%q listed the owner's recordings", who)
+		}
+	}
+	w := f.do("GET", "/api/rooms/team/recordings", "u1", "")
+	var list []record.Meeting
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list) != 1 || len(list[0].Files) != 1 {
+		t.Fatalf("owner's recordings = %d %s, want one meeting with one file", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), `"user"`) {
+		t.Errorf("recording list %s exposes participants' subjects", w.Body)
+	}
+	file := "/api/rooms/team/recordings/m1/" + list[0].Files[0].Name
+	if w := f.do("GET", file, "u2", ""); w.Code != http.StatusNotFound {
+		t.Errorf("another person downloading = %d, want 404", w.Code)
+	}
+	if w := f.do("GET", file, "u1", ""); w.Code != http.StatusOK || w.Header().Get("Content-Type") != "audio/ogg" || !strings.HasPrefix(w.Body.String(), "OggS") {
+		t.Errorf("owner downloading = %d %q, want 200 audio/ogg starting with OggS", w.Code, w.Header().Get("Content-Type"))
+	}
+	if w := f.do("DELETE", "/api/rooms/team/recordings/m1", "u2", ""); w.Code != http.StatusNotFound {
+		t.Errorf("another person deleting = %d, want 404", w.Code)
+	}
+	if w := f.do("DELETE", "/api/rooms/team/recordings/m1", "u1", ""); w.Code != http.StatusNoContent {
+		t.Errorf("owner deleting = %d, want 204", w.Code)
+	}
+	if w := f.do("GET", file, "u1", ""); w.Code != http.StatusNotFound {
+		t.Errorf("download after delete = %d, want 404", w.Code)
+	}
+}
+
+func TestOwnerTurnsRecordingOnAndOff(t *testing.T) {
+	f := newFixture(t)
+	f.do("POST", "/api/rooms", "u1", `{"name":"team","title":"a"}`)
+	if w := f.do("PUT", "/api/rooms/team/record", "u2", `{"record":true}`); w.Code != http.StatusNotFound {
+		t.Errorf("another person turning recording on = %d, want 404", w.Code)
+	}
+	if w := f.do("PUT", "/api/rooms/team/record", "u1", `{"record":true}`); w.Code != http.StatusNoContent {
+		t.Errorf("owner turning recording on = %d, want 204", w.Code)
+	}
+	var got RoomInfo
+	if err := json.Unmarshal(f.do("GET", "/api/rooms/team", "u1", "").Body.Bytes(), &got); err != nil || !got.Record || !got.Mine {
+		t.Errorf("after turning on, room = %+v, want record and mine", got)
+	}
+}
+
+func TestDeletingARoomDeletesItsRecordings(t *testing.T) {
+	f := newFixture(t)
+	f.do("POST", "/api/rooms", "u1", `{"name":"team","title":"a","record":true}`)
+	s, err := f.rec.Start("team", "m1", "mic", "microphone", "", "Ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.do("DELETE", "/api/rooms/team", "u1", "")
+	f.do("POST", "/api/rooms", "u2", `{"name":"team","title":"b"}`)
+	if list, _ := f.rec.List("team"); len(list) != 0 {
+		t.Errorf("a new room named team sees %d earlier recordings, want none", len(list))
 	}
 }

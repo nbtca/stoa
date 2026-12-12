@@ -19,6 +19,7 @@ import (
 
 	"github.com/m1ngsama/stoa/internal/api"
 	"github.com/m1ngsama/stoa/internal/auth"
+	"github.com/m1ngsama/stoa/internal/record"
 	"github.com/m1ngsama/stoa/internal/sfu"
 	"github.com/m1ngsama/stoa/internal/store"
 )
@@ -39,7 +40,7 @@ func run() (err error) {
 	static := flag.String("static", "", "`directory` of the built web client to serve at /")
 	origin := flag.String("origin", "http://localhost:8080", "public `origin` people reach Stoa at, such as https://meet.m1ng.space")
 	issuer := flag.String("issuer", "https://auth.m1ng.space", "m1ngsama ID `origin` that signs people in")
-	data := flag.String("data", "data", "`directory` for created rooms and the session key")
+	data := flag.String("data", "data", "`directory` for created rooms, recordings, and the session key")
 	debug := flag.Bool("debug", false, "log debug messages")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -70,7 +71,23 @@ func run() (err error) {
 		return err
 	}
 
-	cfg := sfu.Config{ICEPort: *icePort, Admit: admit(signIn, rooms)}
+	recordings, err := record.Open(filepath.Join(*data, "recordings"))
+	if err != nil {
+		return err
+	}
+
+	cfg := sfu.Config{
+		ICEPort: *icePort,
+		Admit:   admit(signIn, rooms),
+		Record: func(t sfu.TrackInfo) (sfu.Sink, error) {
+			sink, err := recordings.Start(t.Room, t.Meeting, t.Track, t.Source, t.User, t.Name)
+			if err != nil {
+				// A nil *record.Sink in the interface would not compare equal to nil.
+				return nil, err
+			}
+			return sink, nil
+		},
+	}
 	if *publicIPs != "" {
 		cfg.PublicIPs = strings.Split(*publicIPs, ",")
 	}
@@ -83,7 +100,7 @@ func run() (err error) {
 	mux := http.NewServeMux()
 	mux.Handle("GET /ws", srv)
 	signIn.Register(mux)
-	(&api.Rooms{Auth: signIn, Store: rooms, Origin: *origin, Now: time.Now}).Register(mux)
+	(&api.Rooms{Auth: signIn, Store: rooms, Recordings: recordings, Origin: *origin, Now: time.Now}).Register(mux)
 	if *static != "" {
 		mux.Handle("GET /", spa(*static))
 	}
@@ -118,9 +135,9 @@ func admit(signIn *auth.Auth, rooms *store.Rooms) func(*http.Request, string) (s
 		}
 		id, ok := signIn.Session(r)
 		if !ok {
-			return sfu.Admission{}, nil
+			return sfu.Admission{Recording: room.Record}, nil
 		}
-		return sfu.Admission{User: id.Sub, Name: id.Name, Moderator: id.Sub == room.Owner}, nil
+		return sfu.Admission{User: id.Sub, Name: id.Name, Moderator: id.Sub == room.Owner, Recording: room.Record}, nil
 	}
 }
 

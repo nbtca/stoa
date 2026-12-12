@@ -20,6 +20,8 @@ type Room struct {
 	Owner     string    `json:"owner"`
 	OwnerName string    `json:"ownerName"`
 	Created   time.Time `json:"created"`
+	// Record makes every meeting in the room record its audio.
+	Record bool `json:"record,omitempty"`
 }
 
 // NamePattern is what a room name may look like: it appears in URLs as /r/<name>.
@@ -94,6 +96,25 @@ func (s *Rooms) Create(r Room) error {
 		return err
 	}
 	return nil
+}
+
+// SetRecord turns recording on or off for the room named name if owner created it, and
+// reports whether it did.
+func (s *Rooms) SetRecord(name, owner string, record bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.rooms[name]
+	if !ok || r.Owner != owner {
+		return false, nil
+	}
+	old := r
+	r.Record = record
+	s.rooms[name] = r
+	if err := s.save(); err != nil {
+		s.rooms[name] = old
+		return false, err
+	}
+	return true, nil
 }
 
 // Delete removes the room named name if owner created it, and reports whether it did.
