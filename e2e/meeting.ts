@@ -204,6 +204,43 @@ try {
   }
   process.stderr.write("ok: every peer saw the recording notice and badge\n");
 
+  // Chromium's fake microphone beeps briefly once a second, so each tile with sound
+  // lights up for a moment at a time. Collect, per page, the names seen lit.
+  const lit = pages.map(() => new Set<string>());
+  await waitFor("each page to show every other peer speaking", async () => {
+    await Promise.all(
+      pages.map(async (page, i) => {
+        for (const name of await page.locator(".tile.speaking figcaption").allTextContents()) {
+          lit[i]?.add(name);
+        }
+      }),
+    );
+    return lit.every((names, i) =>
+      pages.every((_, j) => j === i || [...names].some((n) => n.startsWith(`peer-${j}`))),
+    );
+  });
+  const muted = pages[0];
+  if (muted) {
+    await muted.getByRole("button", { name: "关麦克风" }).click();
+    await waitFor("the muted peer's tile to stay dark for the others for 1.5 s", async () => {
+      const dark = await Promise.all(
+        pages.slice(1).map(async (page) => {
+          const tile = page.locator(".tile.speaking", { hasText: "peer-0" });
+          for (let i = 0; i < 15; i++) {
+            if ((await tile.count()) > 0) {
+              return false;
+            }
+            await sleep(100);
+          }
+          return true;
+        }),
+      );
+      return dark.every(Boolean);
+    });
+    await muted.getByRole("button", { name: "开麦克风" }).click();
+  }
+  process.stderr.write("ok: tiles light up while their audio plays, and not when muted\n");
+
   const want = peers - 1;
   const deadline = Date.now() + 15_000;
   let last: Array<Stats> = [];

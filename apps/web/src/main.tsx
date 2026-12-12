@@ -19,6 +19,7 @@ import {
 } from "./api.ts";
 import { type Layer, watchLayer } from "./layers.ts";
 import { type ChatMessage, type Peer, Session } from "./session.ts";
+import { useSpeaking } from "./speaking.ts";
 import "./style.css";
 
 const session = signal<Session | null>(null);
@@ -273,8 +274,9 @@ function Tile({
   verified?: boolean;
 }) {
   const video = (stream?.getVideoTracks().length ?? 0) > 0;
+  const speaking = useSpeaking(screen ? null : stream);
   return (
-    <figure className={screen ? "tile screen" : "tile"}>
+    <figure className={`tile${screen ? " screen" : ""}${speaking ? " speaking" : ""}`}>
       <Video muted={muted} onLayer={onLayer} stream={stream} />
       {!video && !screen && (
         <span aria-hidden="true" className="avatar">

@@ -161,6 +161,11 @@ input:focus-visible {
   background: #1a1b1f;
 }
 
+.tile.speaking {
+  outline: 4px solid #3fb950;
+  outline-offset: -4px;
+}
+
 .tile video {
   width: 100%;
   height: 100%;
