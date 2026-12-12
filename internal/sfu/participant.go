@@ -48,6 +48,8 @@ type participant struct {
 	// published holds this participant's tracks by track ID, so later simulcast
 	// encodings join the track their first encoding created.
 	published map[string]*track
+	// sources is what the latest publisher offer said each track captures.
+	sources map[string]string
 	// subs holds what this participant receives, by source track.
 	subs map[*track]subscription
 	// negotiating is true from sending a subscriber offer until its answer arrives.
@@ -178,7 +180,7 @@ func (p *participant) handle(m Message) {
 	case "join":
 		p.join(m)
 	case "offer":
-		p.handleOffer(m.SDP)
+		p.handleOffer(m.SDP, m.Sources)
 	case "answer":
 		p.handleAnswer(m.SDP)
 	case "layer":
@@ -254,11 +256,12 @@ func (p *participant) newPeerConnection(target string) (*webrtc.PeerConnection, 
 	return pc, nil
 }
 
-func (p *participant) handleOffer(sdp string) {
+func (p *participant) handleOffer(sdp string, sources map[string]string) {
 	if p.pub == nil {
 		p.send(Message{Type: "error", Error: "join before sending an offer"})
 		return
 	}
+	p.sources = sources
 	if err := p.pub.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: sdp}); err != nil {
 		p.fail(err)
 		return
@@ -318,12 +321,20 @@ func (p *participant) onTrack(remote *webrtc.TrackRemote) {
 			p.fail(fmt.Errorf("a participant can publish at most %d tracks", maxTracks))
 			return
 		}
+		source, ok := p.sources[remote.ID()]
+		if !ok {
+			source = sourceMicrophone
+			if remote.Kind() == webrtc.RTPCodecTypeVideo {
+				source = sourceCamera
+			}
+		}
 		t = &track{
-			owner: p,
-			id:    remote.ID(),
-			kind:  remote.Kind(),
-			codec: remote.Codec().RTPCodecCapability,
-			pub:   p.pub,
+			owner:  p,
+			id:     remote.ID(),
+			kind:   remote.Kind(),
+			source: source,
+			codec:  remote.Codec().RTPCodecCapability,
+			pub:    p.pub,
 		}
 		p.published[t.id] = t
 	}
@@ -331,6 +342,7 @@ func (p *participant) onTrack(remote *webrtc.TrackRemote) {
 	go func() {
 		t.forward(layer, remote)
 		if layer == layerLow {
+			p.q.push(func() { delete(p.published, t.id) })
 			p.room.q.push(func() { p.room.unpublish(t) })
 		}
 	}()
@@ -347,7 +359,7 @@ func (p *participant) subscribe(t *track) {
 		return
 	}
 	// Start everyone on the low layer; the client asks for more once it knows the tile size.
-	d := newDownTrack(t.id, t.owner.id, t.codec, layerLow)
+	d := newDownTrack(t.id, streamID(t.owner.id, t.source), t.codec, layerLow)
 	sender, err := p.sub.AddTrack(d)
 	if err != nil {
 		p.fail(err)

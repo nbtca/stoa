@@ -41,11 +41,12 @@ func ridLayer(rid string) (int, bool) {
 // track is one published audio or video source, with up to numLayers simulcast encodings.
 // Each encoding is read on its own goroutine and fanned out to every subscriber.
 type track struct {
-	owner *participant
-	id    string
-	kind  webrtc.RTPCodecType
-	codec webrtc.RTPCodecCapability
-	pub   *webrtc.PeerConnection
+	owner  *participant
+	id     string
+	kind   webrtc.RTPCodecType
+	source string
+	codec  webrtc.RTPCodecCapability
+	pub    *webrtc.PeerConnection
 
 	mu     sync.RWMutex
 	layers [numLayers]*webrtc.TrackRemote

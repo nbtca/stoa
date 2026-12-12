@@ -7,7 +7,13 @@ export type Peer = {
   name: string;
   hand: boolean;
   stream: MediaStream | null;
+  screen: MediaStream | null;
 };
+
+// The server sends a participant's screen tracks in a stream named after the participant with this suffix.
+const screenSuffix = "-screen";
+
+type Source = "camera" | "microphone" | "screen" | "screen-audio";
 
 export type ChatMessage = {
   /** Increases with each message, for use as a list key. */
@@ -46,6 +52,14 @@ type ServerMessage =
   | { type: "hand"; id: string; hand: boolean }
   | { type: "error"; error: string };
 
+type ClientMessage =
+  | { type: "join"; room: string; name: string }
+  | { type: "offer"; target: "pub"; sdp: string; sources: Record<string, Source> }
+  | { type: "answer"; target: "sub"; sdp: string }
+  | { type: "layer"; id: string; track: string; layer: Layer }
+  | { type: "chat"; text: string }
+  | { type: "hand"; hand: boolean };
+
 export type SessionState = "connecting" | "joined" | "closed";
 
 /** One meeting connection: a WebSocket for signalling, plus a publish and a subscribe peer connection. */
@@ -55,6 +69,7 @@ export class Session {
   readonly peers = signal<ReadonlyMap<string, Peer>>(new Map());
   readonly chat = signal<ReadonlyArray<ChatMessage>>([]);
   readonly hand = signal(false);
+  readonly screen = signal<MediaStream | null>(null);
 
   #id = "";
   #chatSeq = 0;
@@ -62,6 +77,11 @@ export class Session {
   #ws: WebSocket;
   #pub = new RTCPeerConnection();
   #sub = new RTCPeerConnection();
+  #sources = new Map<string, Source>();
+  #screenSenders: Array<RTCRtpSender> = [];
+  // One publisher offer is outstanding at a time; changes made meanwhile trigger one more.
+  #offering = false;
+  #reoffer = false;
 
   constructor(room: string, name: string, local: MediaStream) {
     for (const track of local.getTracks()) {
@@ -69,13 +89,27 @@ export class Session {
       if (track.kind === "video" && simulcast) {
         init.sendEncodings = cameraEncodings;
       }
+      this.#sources.set(track.id, track.kind === "video" ? "camera" : "microphone");
       this.#pub.addTransceiver(track, init);
     }
     this.#sub.ontrack = ({ streams }) => {
       const stream = streams[0];
-      if (stream) {
-        this.#updatePeer(stream.id, (peer) => ({ ...peer, stream }));
+      if (!stream) {
+        return;
       }
+      if (!stream.id.endsWith(screenSuffix)) {
+        this.#updatePeer(stream.id, (peer) => ({ ...peer, stream }));
+        return;
+      }
+      const id = stream.id.slice(0, -screenSuffix.length);
+      stream.onremovetrack = () => {
+        if (stream.getTracks().length === 0) {
+          this.#updatePeer(id, (peer) =>
+            peer.screen === stream ? { ...peer, screen: null } : peer,
+          );
+        }
+      };
+      this.#updatePeer(id, (peer) => ({ ...peer, screen: stream }));
     };
     for (const pc of [this.#pub, this.#sub]) {
       pc.onconnectionstatechange = () => {
@@ -103,6 +137,10 @@ export class Session {
 
   close() {
     this.state.value = "closed";
+    for (const track of this.screen.value?.getTracks() ?? []) {
+      track.stop();
+    }
+    this.screen.value = null;
     this.#ws.close();
     this.#pub.close();
     this.#sub.close();
@@ -121,6 +159,72 @@ export class Session {
     }
   }
 
+  /** Asks the browser for a screen, window, or tab and publishes it. Rejects if the user cancels. */
+  async shareScreen() {
+    if (this.screen.value) {
+      return;
+    }
+    const stream = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: true });
+    if (this.state.value !== "joined") {
+      for (const track of stream.getTracks()) {
+        track.stop();
+      }
+      return;
+    }
+    this.screen.value = stream;
+    for (const track of stream.getTracks()) {
+      if (track.kind === "video") {
+        track.contentHint = "detail";
+      }
+      this.#sources.set(track.id, track.kind === "video" ? "screen" : "screen-audio");
+      const { sender } = this.#pub.addTransceiver(track, {
+        direction: "sendonly",
+        streams: [stream],
+      });
+      this.#screenSenders.push(sender);
+      // The browser's own "stop sharing" control ends the track.
+      track.addEventListener("ended", () => this.stopScreen(), { once: true });
+    }
+    this.#offer();
+  }
+
+  stopScreen() {
+    const stream = this.screen.value;
+    if (!stream) {
+      return;
+    }
+    this.screen.value = null;
+    for (const sender of this.#screenSenders) {
+      this.#pub.removeTrack(sender);
+    }
+    this.#screenSenders = [];
+    for (const track of stream.getTracks()) {
+      track.stop();
+      this.#sources.delete(track.id);
+    }
+    this.#offer();
+  }
+
+  #offer() {
+    if (this.#offering) {
+      this.#reoffer = true;
+      return;
+    }
+    this.#offering = true;
+    this.#sendOffer().catch((error: unknown) => this.#fail(String(error)));
+  }
+
+  async #sendOffer() {
+    const offer = await this.#pub.createOffer();
+    await this.#pub.setLocalDescription(offer);
+    this.#send({
+      type: "offer",
+      target: "pub",
+      sdp: offer.sdp ?? "",
+      sources: Object.fromEntries(this.#sources),
+    });
+  }
+
   sendChat(text: string) {
     this.#send({ type: "chat", text });
   }
@@ -129,7 +233,7 @@ export class Session {
     this.#send({ type: "hand", hand: raised });
   }
 
-  #send(message: Record<string, string | number | boolean>) {
+  #send(message: ClientMessage) {
     this.#ws.send(JSON.stringify(message));
   }
 
@@ -145,14 +249,12 @@ export class Session {
       case "joined": {
         const peers = new Map<string, Peer>();
         for (const { id, name, hand } of message.peers ?? []) {
-          peers.set(id, { id, name, hand: hand ?? false, stream: null });
+          peers.set(id, { id, name, hand: hand ?? false, stream: null, screen: null });
         }
         this.#id = message.id;
         this.peers.value = peers;
         this.state.value = "joined";
-        const offer = await this.#pub.createOffer();
-        await this.#pub.setLocalDescription(offer);
-        this.#send({ type: "offer", target: "pub", sdp: offer.sdp ?? "" });
+        this.#offer();
         break;
       }
       case "peer-joined":
@@ -161,6 +263,7 @@ export class Session {
           name: message.name,
           hand: false,
           stream: null,
+          screen: null,
         });
         break;
       case "peer-left": {
@@ -171,6 +274,11 @@ export class Session {
       }
       case "answer":
         await this.#pub.setRemoteDescription({ type: "answer", sdp: message.sdp });
+        this.#offering = false;
+        if (this.#reoffer) {
+          this.#reoffer = false;
+          this.#offer();
+        }
         break;
       case "offer": {
         await this.#sub.setRemoteDescription({ type: "offer", sdp: message.sdp });

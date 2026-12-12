@@ -204,6 +204,16 @@ button:disabled {
   cursor: default;
 }
 
+.tile.screen {
+  grid-column: span 2;
+  grid-row: span 2;
+  background: #000;
+}
+
+.tile.screen video {
+  object-fit: contain;
+}
+
 .tile .hand {
   margin-right: 0.35rem;
 }

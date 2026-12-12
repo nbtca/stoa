@@ -64,16 +64,18 @@ function Tile({
   label,
   muted,
   onLayer,
+  screen = false,
   stream,
 }: {
   hand: boolean;
   label: string;
   muted: boolean;
   onLayer?: ((layer: Layer) => void) | undefined;
+  screen?: boolean;
   stream: MediaStream | null;
 }) {
   return (
-    <figure className="tile">
+    <figure className={screen ? "tile screen" : "tile"}>
       <Video muted={muted} onLayer={onLayer} stream={stream} />
       <figcaption>
         {hand && (
@@ -176,15 +178,38 @@ function Chat({ current }: { current: Session }) {
   );
 }
 
+function shareScreen(current: Session) {
+  current.shareScreen().catch((error: unknown) => {
+    // NotAllowedError means the user closed the picker, which needs no message.
+    if (!(error instanceof DOMException && error.name === "NotAllowedError")) {
+      current.error.value = "无法共享屏幕";
+    }
+  });
+}
+
 function Meeting({ current }: { current: Session }) {
   const peers: Array<Peer> = [...current.peers.value.values()];
   const count = peers.length + 1;
-  const columns = Math.ceil(Math.sqrt(count));
+  const screens = peers.filter((peer) => peer.screen);
+  const columns = Math.ceil(Math.sqrt(count + screens.length + (current.screen.value ? 1 : 0)));
   const joined = current.state.value === "joined";
   const hand = current.hand.value;
   return (
     <main className={chatOpen.value ? "meeting with-chat" : "meeting"}>
       <section className="grid" style={{ "--columns": columns }}>
+        {screens.map((peer) => (
+          <Tile
+            hand={false}
+            key={`${peer.id}-screen`}
+            label={`${peer.name} 的屏幕`}
+            muted={false}
+            screen
+            stream={peer.screen}
+          />
+        ))}
+        {current.screen.value && (
+          <Tile hand={false} label="我的屏幕" muted screen stream={current.screen.value} />
+        )}
         <Tile hand={hand} label="我" muted stream={localStream.value} />
         {peers.map((peer) => (
           <RemoteTile current={current} key={peer.id} peer={peer} />
@@ -203,6 +228,17 @@ function Meeting({ current }: { current: Session }) {
         >
           {hand ? "放下手" : "举手"}
         </button>
+        {"getDisplayMedia" in navigator.mediaDevices && (
+          <button
+            aria-pressed={current.screen.value !== null}
+            className="secondary"
+            disabled={!joined}
+            onClick={() => (current.screen.value ? current.stopScreen() : shareScreen(current))}
+            type="button"
+          >
+            {current.screen.value ? "停止共享" : "共享屏幕"}
+          </button>
+        )}
         <button
           aria-pressed={chatOpen.value}
           className="secondary"

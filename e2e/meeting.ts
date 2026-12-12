@@ -78,6 +78,13 @@ async function stats(page: Page): Promise<Stats> {
   });
 }
 
+// Decoded widths of the shared-screen tiles on a page.
+function screenWidths(page: Page): Promise<Array<number>> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll<HTMLVideoElement>(".tile.screen video")].map((v) => v.videoWidth),
+  );
+}
+
 async function join(browser: Browser, name: string): Promise<Page> {
   const context = await browser.newContext({ permissions: ["camera", "microphone"] });
   const page = await context.newPage();
@@ -175,6 +182,20 @@ try {
       return counts.every((n) => n === 0);
     });
     process.stderr.write("ok: chat and raised hand reached every peer\n");
+
+    for (let round = 1; round <= 2; round++) {
+      await sender.getByRole("button", { name: "共享屏幕" }).click();
+      await waitFor(`shared screen ${round} to play for every peer`, async () => {
+        const widths = await Promise.all(receivers.map(screenWidths));
+        return widths.every((w) => w.length === 1 && (w[0] ?? 0) > 0);
+      });
+      await sender.getByRole("button", { name: "停止共享" }).click();
+      await waitFor(`stopped screen ${round} to leave every peer`, async () => {
+        const widths = await Promise.all(receivers.map(screenWidths));
+        return widths.every((w) => w.length === 0);
+      });
+    }
+    process.stderr.write("ok: a screen was shared and stopped twice, seen by every peer\n");
   }
 
   await pages[0]?.getByRole("button", { name: "离开" }).click();

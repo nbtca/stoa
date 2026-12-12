@@ -244,9 +244,9 @@ func TestRaisedHandIsSharedAndClearedOnLeave(t *testing.T) {
 	}
 }
 
-// publishAudio offers one Opus track per ID from a new pion client and sends a packet
-// on each every 20 ms until ctx ends.
-func publishAudio(t *testing.T, ctx context.Context, ws *websocket.Conn, ids []string) {
+// publishAudio offers one Opus track per ID from a new pion client, with sources as the
+// offer's source map, and sends a packet on each every 20 ms until ctx ends.
+func publishAudio(t *testing.T, ctx context.Context, ws *websocket.Conn, ids []string, sources map[string]string) {
 	t.Helper()
 	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
@@ -276,7 +276,7 @@ func publishAudio(t *testing.T, ctx context.Context, ws *websocket.Conn, ids []s
 		t.Fatal(err)
 	}
 	<-done
-	write(t, ctx, ws, Message{Type: "offer", Target: targetPub, SDP: pc.LocalDescription().SDP})
+	write(t, ctx, ws, Message{Type: "offer", Target: targetPub, SDP: pc.LocalDescription().SDP, Sources: sources})
 	answer := readType(t, ctx, ws, "answer")
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer.SDP}); err != nil {
 		t.Fatal(err)
@@ -347,7 +347,7 @@ func TestAudioPacketsReachSubscribers(t *testing.T) {
 	a, joinedA := joinRoom(t, ctx, url, "a")
 	b, _ := joinRoom(t, ctx, url, "b")
 	got := subscriber(t, ctx, b)
-	publishAudio(t, ctx, a, []string{"mic"})
+	publishAudio(t, ctx, a, []string{"mic"}, nil)
 
 	select {
 	case track := <-got:
@@ -376,7 +376,7 @@ func TestLeavingSubscriberIsRemovedFromTracks(t *testing.T) {
 	a, _ := joinRoom(t, ctx, url, "a")
 	b, _ := joinRoom(t, ctx, url, "b")
 	got := subscriber(t, ctx, b)
-	publishAudio(t, ctx, a, []string{"mic"})
+	publishAudio(t, ctx, a, []string{"mic"}, nil)
 	select {
 	case <-got:
 	case <-ctx.Done():
@@ -416,5 +416,33 @@ func TestLeavingSubscriberIsRemovedFromTracks(t *testing.T) {
 			t.Fatalf("down tracks 2 s after b left = %d, want 0", downs())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Screen tracks reach subscribers in their own stream, so clients can show them apart
+// from the camera.
+func TestScreenTracksUseTheirOwnStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url := newTestServer(t)
+	a, joinedA := joinRoom(t, ctx, url, "a")
+	b, _ := joinRoom(t, ctx, url, "b")
+	got := subscriber(t, ctx, b)
+	publishAudio(t, ctx, a, []string{"mic", "share-audio"}, map[string]string{"share-audio": sourceScreenAudio})
+
+	want := map[[2]string]bool{
+		{"mic", joinedA.ID}:                     true,
+		{"share-audio", joinedA.ID + "-screen"}: true,
+	}
+	for len(want) > 0 {
+		select {
+		case track := <-got:
+			if !want[track] {
+				t.Fatalf("received track %v, want one of %v", track, want)
+			}
+			delete(want, track)
+		case <-ctx.Done():
+			t.Fatalf("tracks not received within 10 s: %v", want)
+		}
 	}
 }

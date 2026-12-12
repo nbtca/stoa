@@ -16,6 +16,9 @@ type Message struct {
 	ID     string `json:"id,omitempty"`
 	Target string `json:"target,omitempty"`
 	SDP    string `json:"sdp,omitempty"`
+	// Sources maps the track IDs in a publisher offer to what they capture. A track
+	// missing from it is taken as the camera or microphone, by kind.
+	Sources map[string]string `json:"sources,omitempty"`
 	// Track and Layer select a simulcast layer: Track is a track ID of the publisher named by ID.
 	Track string     `json:"track,omitempty"`
 	Layer *int       `json:"layer,omitempty"`
@@ -42,6 +45,31 @@ const (
 	maxChatLen = 2000
 )
 
+const (
+	sourceCamera      = "camera"
+	sourceMicrophone  = "microphone"
+	sourceScreen      = "screen"
+	sourceScreenAudio = "screen-audio"
+)
+
+func validSource(s string) bool {
+	switch s {
+	case sourceCamera, sourceMicrophone, sourceScreen, sourceScreenAudio:
+		return true
+	}
+	return false
+}
+
+// streamID is the stream a subscriber receives a track in. Camera and microphone share
+// the owner's ID; screen tracks use the owner's ID with "-screen" appended.
+// Participant IDs never contain a hyphen.
+func streamID(owner, source string) string {
+	if source == sourceScreen || source == sourceScreenAudio {
+		return owner + "-screen"
+	}
+	return owner
+}
+
 var roomPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 func parseClientMessage(data []byte) (Message, error) {
@@ -60,6 +88,14 @@ func parseClientMessage(data []byte) (Message, error) {
 	case "offer":
 		if m.Target != targetPub || m.SDP == "" {
 			return m, fmt.Errorf("offer needs target %q and an sdp", targetPub)
+		}
+		if len(m.Sources) > maxTracks {
+			return m, fmt.Errorf("offer sources name more than %d tracks", maxTracks)
+		}
+		for id, source := range m.Sources {
+			if id == "" || !validSource(source) {
+				return m, fmt.Errorf("source %q of track %q must be one of camera, microphone, screen, screen-audio", source, id)
+			}
 		}
 	case "answer":
 		if m.Target != targetSub || m.SDP == "" {
