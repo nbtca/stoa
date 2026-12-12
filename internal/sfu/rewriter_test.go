@@ -121,3 +121,33 @@ func TestRewriterDropsPacketsFromBeforeStart(t *testing.T) {
 		t.Errorf("packet 49 from before the first keyframe 50 was sent as %+v, want dropped", o)
 	}
 }
+
+// Padding packets are not forwarded, and the sequence numbers they used must not leave
+// a gap that the subscriber would keep asking to be retransmitted.
+func TestRewriterSkipLeavesNoGap(t *testing.T) {
+	w := &rewriter{target: 0}
+	send(w, pkt{src: 0, seq: 10, ts: 0, keyframe: true})
+	w.skip(0, 11)
+	w.skip(0, 12)
+	o, ok := send(w, pkt{src: 0, seq: 13, ts: 3000})
+	if !ok || o.seq != 11 {
+		t.Errorf("packet after two skipped padding packets = %+v %v, want seq 11", o, ok)
+	}
+	w.skip(1, 900)
+	w.skip(0, 9)
+	if o, _ := send(w, pkt{src: 0, seq: 14, ts: 3000}); o.seq != 12 {
+		t.Errorf("skips of another source or an old packet moved numbering: seq = %d, want 12", o.seq)
+	}
+}
+
+// A retransmission of a packet from before a skip keeps the number it was first sent with.
+func TestRewriterRetransmitBeforeSkipKeepsNumber(t *testing.T) {
+	w := &rewriter{target: 0}
+	send(w, pkt{src: 0, seq: 10, ts: 0, keyframe: true})
+	send(w, pkt{src: 0, seq: 11, ts: 0})
+	w.skip(0, 12)
+	send(w, pkt{src: 0, seq: 13, ts: 3000})
+	if o, ok := send(w, pkt{src: 0, seq: 11, ts: 0}); !ok || o.seq != 11 {
+		t.Errorf("retransmitted 11 = %+v %v, want seq 11 as first sent", o, ok)
+	}
+}

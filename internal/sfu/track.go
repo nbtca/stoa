@@ -128,12 +128,11 @@ func (t *track) forward(layer int, remote *webrtc.TrackRemote) {
 		var vp8 *vp8Descriptor
 		// Every audio packet decodes on its own, so a subscriber can start at any of them.
 		keyframe := !video
-		if video {
-			d, kf, ok := parseVP8(pkt.Payload)
-			if !ok {
-				continue
-			}
-			vp8, keyframe = &d, kf
+		ok := len(pkt.Payload) > 0
+		if ok && video {
+			var d vp8Descriptor
+			d, keyframe, ok = parseVP8(pkt.Payload)
+			vp8 = &d
 		}
 		now := time.Now().UnixNano()
 		t.lastPacket[layer].Store(now)
@@ -141,6 +140,13 @@ func (t *track) forward(layer int, remote *webrtc.TrackRemote) {
 		t.mu.RLock()
 		downs := t.downs
 		t.mu.RUnlock()
+		if !ok {
+			// Padding-only packets probe bandwidth and carry no media.
+			for _, d := range downs {
+				d.skip(layer, pkt.SequenceNumber)
+			}
+			continue
+		}
 		waiting := false
 		for _, d := range downs {
 			// A write fails only while the subscriber's connection is closing.

@@ -82,6 +82,13 @@ func (d *downTrack) layer() int {
 	return d.rw.target
 }
 
+// skip notes that packet seq of layer src is not forwarded, so no gap appears in its place.
+func (d *downTrack) skip(src int, seq uint16) {
+	d.mu.Lock()
+	d.rw.skip(src, seq)
+	d.mu.Unlock()
+}
+
 // write forwards one packet from simulcast layer src. hdr and payload belong to the caller
 // and are not modified; vp8 is nil for audio. live marks the layers currently arriving.
 // waiting reports that this subscriber needs a keyframe from layer src before it can switch to it.

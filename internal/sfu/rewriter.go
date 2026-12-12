@@ -12,10 +12,14 @@ type rewriter struct {
 	// rewritten numbers would collide with packets the previous source already sent.
 	startSeq uint16
 
-	// Offsets added to the current source's values to get outgoing values.
+	// Offsets added to the current source's values to get outgoing values. seqOff applies
+	// from the latest skip on; skips holds the earlier sequence offsets.
 	seqOff, pidOff uint16
-	tsOff          uint32
-	tl0Off         uint8
+	skips          []seqSkip
+	// srcSeq is the newest source sequence number seen from src.
+	srcSeq uint16
+	tsOff  uint32
+	tl0Off uint8
 
 	// The last values sent, used to continue numbering after a switch. sent is false until one exists.
 	sent    bool
@@ -27,6 +31,14 @@ type rewriter struct {
 	// first frame of a new source.
 	frameTicks uint32
 }
+
+// seqSkip records that source packets from seq on are numbered with off added.
+type seqSkip struct {
+	seq, off uint16
+}
+
+// maxSkips bounds the skip history. Packets older than the oldest entry are dropped.
+const maxSkips = 64
 
 // out is the rewritten header for one packet.
 type out struct {
@@ -48,12 +60,20 @@ func (w *rewriter) next(src int, seq uint16, ts uint32, d *vp8Descriptor, keyfra
 		w.started = true
 		w.src = src
 		w.startSeq = seq
+		w.srcSeq = seq
 	} else if src != w.src || int16(seq-w.startSeq) < 0 {
 		return out{}, false
 	}
+	seqOff, ok := w.offsetAt(seq)
+	if !ok {
+		return out{}, false
+	}
+	if int16(seq-w.srcSeq) > 0 {
+		w.srcSeq = seq
+	}
 
 	o := out{
-		seq: seq + w.seqOff,
+		seq: seq + seqOff,
 		ts:  ts + w.tsOff,
 	}
 	if d != nil {
@@ -71,6 +91,43 @@ func (w *rewriter) next(src int, seq uint16, ts uint32, d *vp8Descriptor, keyfra
 	return o, true
 }
 
+// offsetAt returns the sequence offset for source packet seq, and false if seq is older
+// than the skip history covers.
+func (w *rewriter) offsetAt(seq uint16) (uint16, bool) {
+	off := w.seqOff
+	for i := len(w.skips) - 1; i >= 0; i-- {
+		s := w.skips[i]
+		if int16(seq-s.seq) >= 0 {
+			return off, true
+		}
+		off = s.off
+	}
+	if len(w.skips) == maxSkips {
+		return 0, false
+	}
+	return off, true
+}
+
+// skip records that source packet seq of src is not forwarded, such as a padding-only
+// packet, so the outgoing sequence numbers stay without a gap.
+func (w *rewriter) skip(src int, seq uint16) {
+	if !w.started || src != w.src || int16(seq-w.srcSeq) <= 0 {
+		return
+	}
+	w.srcSeq = seq
+	if n := len(w.skips); n > 0 && w.skips[n-1].seq == seq {
+		// The previous packet was skipped too, so extend that entry.
+		w.skips[n-1].seq = seq + 1
+		w.seqOff--
+		return
+	}
+	if len(w.skips) == maxSkips {
+		w.skips = append(w.skips[:0], w.skips[1:]...)
+	}
+	w.skips = append(w.skips, seqSkip{seq: seq + 1, off: w.seqOff})
+	w.seqOff--
+}
+
 // switchTo makes src the current source, numbering its packets to follow the last one sent.
 func (w *rewriter) switchTo(src int, seq uint16, ts uint32, d *vp8Descriptor) {
 	ticks := w.frameTicks
@@ -80,6 +137,8 @@ func (w *rewriter) switchTo(src int, seq uint16, ts uint32, d *vp8Descriptor) {
 	w.started = true
 	w.src = src
 	w.startSeq = seq
+	w.srcSeq = seq
+	w.skips = w.skips[:0]
 	if !w.sent {
 		return
 	}
