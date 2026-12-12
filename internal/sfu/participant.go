@@ -366,7 +366,7 @@ func (p *participant) handleAnswer(sdp string) {
 }
 
 // gatheredDescription sets desc as the local description and returns it with every ICE candidate included.
-// The server uses one UDP port with host candidates only, so gathering finishes immediately.
+// The server listens on one UDP and one TCP port with host candidates only, so gathering finishes immediately.
 func gatheredDescription(pc *webrtc.PeerConnection, desc webrtc.SessionDescription) (*webrtc.SessionDescription, error) {
 	done := webrtc.GatheringCompletePromise(pc)
 	if err := pc.SetLocalDescription(desc); err != nil {
