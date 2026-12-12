@@ -9,7 +9,7 @@
 ## Server rules
 
 - Each room and each participant owns its state through one goroutine that drains its `queue`. Change another actor's state only by pushing a closure to its queue. Never take a lock on another actor.
-- The interceptor registry holds only NACK and RTCP reports. Do not call `RegisterDefaultInterceptors`; see #5 for the per-packet cost.
+- The interceptor registry holds only NACK and RTCP reports, plus the TWCC sender on publisher connections so browsers start their high simulcast encoding quickly. Do not call `RegisterDefaultInterceptors`; see #5 for the per-packet cost.
 - Use Galene 1.2.2 on the same machine as the performance baseline. A change to forwarding must not raise CPU or memory per participant above it.
 
 ## Checks

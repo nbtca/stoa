@@ -243,7 +243,11 @@ func (p *participant) join(m Message) {
 }
 
 func (p *participant) newPeerConnection(target string) (*webrtc.PeerConnection, error) {
-	pc, err := p.srv.api.NewPeerConnection(webrtc.Configuration{})
+	api := p.srv.subAPI
+	if target == targetPub {
+		api = p.srv.pubAPI
+	}
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		return nil, err
 	}

@@ -24,7 +24,10 @@ type Config struct {
 
 // Server accepts WebSocket signalling connections and owns the rooms.
 type Server struct {
-	api     *webrtc.API
+	// pubAPI adds TWCC feedback for publishers; subAPI has none, because down tracks
+	// do not write the transport-cc header extension.
+	pubAPI  *webrtc.API
+	subAPI  *webrtc.API
 	udp     net.PacketConn
 	udpMux  ice.UDPMux
 	mu      sync.Mutex
@@ -39,13 +42,19 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("listen on UDP port %d: %w", cfg.ICEPort, err)
 	}
 	mux := webrtc.NewICEUDPMux(nil, udp)
-	api, err := newAPI(cfg, mux)
+	pubAPI, err := newAPI(cfg, mux, true)
+	if err != nil {
+		_ = mux.Close()
+		return nil, err
+	}
+	subAPI, err := newAPI(cfg, mux, false)
 	if err != nil {
 		_ = mux.Close()
 		return nil, err
 	}
 	return &Server{
-		api:     api,
+		pubAPI:  pubAPI,
+		subAPI:  subAPI,
 		udp:     udp,
 		udpMux:  mux,
 		rooms:   make(map[string]*Room),
@@ -59,7 +68,7 @@ func (s *Server) ICEAddr() net.Addr { return s.udp.LocalAddr() }
 // Close stops media transport. Open peer connections fail afterwards.
 func (s *Server) Close() error { return s.udpMux.Close() }
 
-func newAPI(cfg Config, mux ice.UDPMux) (*webrtc.API, error) {
+func newAPI(cfg Config, mux ice.UDPMux, twcc bool) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
 	codecs := []struct {
 		params webrtc.RTPCodecParameters
@@ -97,8 +106,10 @@ func newAPI(cfg Config, mux ice.UDPMux) (*webrtc.API, error) {
 	// Transport-wide congestion control feedback lets a publishing browser estimate its
 	// uplink. Without it the browser falls back to a slow loss-based estimate and takes
 	// several seconds to start its high simulcast encoding.
-	if err := webrtc.ConfigureTWCCSender(m, ir); err != nil {
-		return nil, fmt.Errorf("configure TWCC: %w", err)
+	if twcc {
+		if err := webrtc.ConfigureTWCCSender(m, ir); err != nil {
+			return nil, fmt.Errorf("configure TWCC: %w", err)
+		}
 	}
 
 	se := webrtc.SettingEngine{}
