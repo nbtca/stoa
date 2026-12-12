@@ -34,3 +34,6 @@ dist-ssr
 
 # Go build output
 /bin/
+
+# Server state from local runs
+/data/

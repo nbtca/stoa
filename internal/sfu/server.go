@@ -2,6 +2,7 @@
 package sfu
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -20,7 +21,22 @@ type Config struct {
 	ICEPort int
 	// PublicIPs replace the host's own addresses in ICE candidates when the server sits behind 1:1 NAT.
 	PublicIPs []string
+	// Admit decides who may join a room. Nil admits everyone to every room as a guest.
+	Admit func(r *http.Request, room string) (Admission, error)
 }
+
+// Admission is what a participant may do in the room it joins.
+type Admission struct {
+	// User is the m1ngsama ID subject of a signed-in participant, empty for a guest.
+	User string
+	// Name replaces the name the client asked for when the participant is signed in.
+	Name string
+	// Moderator lets the participant mute and remove others and end the meeting.
+	Moderator bool
+}
+
+// ErrNoRoom is what Admit returns for a room that was never created.
+var ErrNoRoom = errors.New("no such room")
 
 // Server accepts WebSocket signalling connections and owns the rooms.
 type Server struct {
@@ -33,6 +49,7 @@ type Server struct {
 	mu      sync.Mutex
 	rooms   map[string]*Room
 	members map[*Room]int
+	admit   func(r *http.Request, room string) (Admission, error)
 }
 
 // NewServer listens on cfg.ICEPort and returns a server ready to accept connections.
@@ -59,6 +76,7 @@ func NewServer(cfg Config) (*Server, error) {
 		udpMux:  mux,
 		rooms:   make(map[string]*Room),
 		members: make(map[*Room]int),
+		admit:   cfg.Admit,
 	}, nil
 }
 
@@ -135,13 +153,21 @@ func newAPI(cfg Config, mux ice.UDPMux, twcc bool) (*webrtc.API, error) {
 
 // ServeHTTP upgrades the request to a WebSocket and runs one participant until it disconnects.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Accept refuses an Origin whose host differs from the request's, so other sites
+	// cannot join rooms with a visitor's session cookie.
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		slog.Info("websocket upgrade failed", "remote", r.RemoteAddr, "err", err)
 		return
 	}
 	conn.SetReadLimit(1 << 20)
-	serveParticipant(r.Context(), s, conn)
+	admit := func(room string) (Admission, error) {
+		if s.admit == nil {
+			return Admission{}, nil
+		}
+		return s.admit(r, room)
+	}
+	serveParticipant(r.Context(), s, conn, admit)
 }
 
 func (s *Server) acquire(name string) *Room {

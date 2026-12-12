@@ -16,6 +16,9 @@ func TestParseClientMessageAccepts(t *testing.T) {
 		{"subscriber answer", `{"type":"answer","target":"sub","sdp":"v=0"}`},
 		{"chat of 2000 CJK characters", `{"type":"chat","text":"` + strings.Repeat("字", 2000) + `"}`},
 		{"lowered hand", `{"type":"hand","hand":false}`},
+		{"mute", `{"type":"mute","id":"x"}`},
+		{"remove", `{"type":"remove","id":"x"}`},
+		{"end", `{"type":"end"}`},
 		{"offer with sources", `{"type":"offer","target":"pub","sdp":"v=0","sources":{"a":"camera","b":"screen","c":"screen-audio","d":"microphone"}}`},
 	}
 	for _, tt := range tests {
@@ -47,6 +50,8 @@ func TestParseClientMessageRejects(t *testing.T) {
 		{"whitespace chat", `{"type":"chat","text":" \n "}`},
 		{"chat of 2001 characters", `{"type":"chat","text":"` + strings.Repeat("字", 2001) + `"}`},
 		{"hand without state", `{"type":"hand"}`},
+		{"mute without id", `{"type":"mute"}`},
+		{"remove without id", `{"type":"remove"}`},
 		{"unknown source", `{"type":"offer","target":"pub","sdp":"v=0","sources":{"a":"window"}}`},
 		{"source for empty track ID", `{"type":"offer","target":"pub","sdp":"v=0","sources":{"":"screen"}}`},
 		{"more sources than tracks allowed", `{"type":"offer","target":"pub","sdp":"v=0","sources":{"a":"camera","b":"camera","c":"camera","d":"camera","e":"camera"}}`},

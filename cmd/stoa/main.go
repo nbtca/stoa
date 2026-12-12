@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,11 +12,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/m1ngsama/stoa/internal/api"
+	"github.com/m1ngsama/stoa/internal/auth"
 	"github.com/m1ngsama/stoa/internal/sfu"
+	"github.com/m1ngsama/stoa/internal/store"
 )
 
 var version = "dev"
@@ -32,6 +37,9 @@ func run() (err error) {
 	icePort := flag.Int("ice-port", 7881, "UDP `port` for all media traffic")
 	publicIPs := flag.String("public-ip", "", "comma-separated public `addresses` to advertise when behind 1:1 NAT")
 	static := flag.String("static", "", "`directory` of the built web client to serve at /")
+	origin := flag.String("origin", "http://localhost:8080", "public `origin` people reach Stoa at, such as https://meet.m1ng.space")
+	issuer := flag.String("issuer", "https://auth.m1ng.space", "m1ngsama ID `origin` that signs people in")
+	data := flag.String("data", "data", "`directory` for created rooms and the session key")
 	debug := flag.Bool("debug", false, "log debug messages")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -46,7 +54,23 @@ func run() (err error) {
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 
-	cfg := sfu.Config{ICEPort: *icePort}
+	if err := os.MkdirAll(*data, 0o700); err != nil {
+		return err
+	}
+	key, err := sessionKey(filepath.Join(*data, "session.key"))
+	if err != nil {
+		return err
+	}
+	signIn, err := auth.New(auth.Config{Issuer: *issuer, Origin: *origin, Key: key})
+	if err != nil {
+		return err
+	}
+	rooms, err := store.Open(filepath.Join(*data, "rooms.json"))
+	if err != nil {
+		return err
+	}
+
+	cfg := sfu.Config{ICEPort: *icePort, Admit: admit(signIn, rooms)}
 	if *publicIPs != "" {
 		cfg.PublicIPs = strings.Split(*publicIPs, ",")
 	}
@@ -58,6 +82,8 @@ func run() (err error) {
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /ws", srv)
+	signIn.Register(mux)
+	(&api.Rooms{Auth: signIn, Store: rooms, Origin: *origin, Now: time.Now}).Register(mux)
 	if *static != "" {
 		mux.Handle("GET /", spa(*static))
 	}
@@ -80,6 +106,44 @@ func run() (err error) {
 		return err
 	}
 	return nil
+}
+
+// admit lets anyone into a room that was created, as a guest unless signed in. The
+// person who created the room moderates it.
+func admit(signIn *auth.Auth, rooms *store.Rooms) func(*http.Request, string) (sfu.Admission, error) {
+	return func(r *http.Request, name string) (sfu.Admission, error) {
+		room, ok := rooms.Get(name)
+		if !ok {
+			return sfu.Admission{}, sfu.ErrNoRoom
+		}
+		id, ok := signIn.Session(r)
+		if !ok {
+			return sfu.Admission{}, nil
+		}
+		return sfu.Admission{User: id.Sub, Name: id.Name, Moderator: id.Sub == room.Owner}, nil
+	}
+}
+
+// sessionKey reads the key that signs session cookies, creating it on first start.
+func sessionKey(path string) ([]byte, error) {
+	key, err := os.ReadFile(path)
+	if err == nil {
+		if len(key) < 32 {
+			return nil, fmt.Errorf("%s holds %d bytes, want at least 32", path, len(key))
+		}
+		return key, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	key = make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, key, 0o600); err != nil {
+		return nil, err
+	}
+	return key, nil
 }
 
 // spa serves files from dir and falls back to index.html so client-side routes such as /r/name load the app.

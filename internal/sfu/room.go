@@ -24,15 +24,20 @@ func newRoom(name string) *Room {
 
 func (r *Room) stop() { r.q.close() }
 
+func (r *Room) info(p *participant) PeerInfo {
+	_, hand := r.hands[p]
+	return PeerInfo{ID: p.id, Name: p.name, Hand: hand, Verified: p.access.User != "", Moderator: p.access.Moderator}
+}
+
 func (r *Room) join(p *participant) {
 	peers := make([]PeerInfo, 0, len(r.peers))
+	self := r.info(p)
 	for other := range r.peers {
-		_, hand := r.hands[other]
-		peers = append(peers, PeerInfo{ID: other.id, Name: other.name, Hand: hand})
-		other.q.push(func() { other.send(Message{Type: "peer-joined", ID: p.id, Name: p.name}) })
+		peers = append(peers, r.info(other))
+		other.q.push(func() { other.send(Message{Type: "peer-joined", ID: p.id, Name: p.name, Peer: &self}) })
 	}
 	r.peers[p] = struct{}{}
-	p.q.push(func() { p.send(Message{Type: "joined", ID: p.id, Room: r.name, Peers: peers}) })
+	p.q.push(func() { p.send(Message{Type: "joined", ID: p.id, Room: r.name, Peers: peers, Self: &self}) })
 	for _, ts := range r.tracks {
 		for _, t := range ts {
 			p.q.push(func() { p.subscribe(t) })
@@ -98,6 +103,38 @@ func (r *Room) setHand(p *participant, raised bool) {
 	r.broadcast(nil, func(other *participant) {
 		other.send(Message{Type: "hand", ID: p.id, Hand: &raised})
 	})
+}
+
+// Close reasons for moderation. Clients match on them to show a message, so they are fixed.
+const (
+	reasonRemoved = "removed by the moderator"
+	reasonEnded   = "the moderator ended the meeting"
+)
+
+func (r *Room) moderate(by *participant, action, target string) {
+	if _, ok := r.peers[by]; !ok {
+		return
+	}
+	if action == "end" {
+		r.broadcast(nil, func(other *participant) { other.removed(reasonEnded) })
+		return
+	}
+	for other := range r.peers {
+		if other.id != target {
+			continue
+		}
+		switch action {
+		case "mute":
+			// Muting asks the client to turn its microphone off; the person can turn it
+			// back on, as in other meeting apps.
+			other.q.push(func() { other.send(Message{Type: "mute", ID: by.id, Name: by.name}) })
+		case "remove":
+			if other != by {
+				other.q.push(func() { other.removed(reasonRemoved) })
+			}
+		}
+		return
+	}
 }
 
 func (r *Room) broadcast(except *participant, f func(*participant)) {

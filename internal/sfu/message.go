@@ -23,6 +23,10 @@ type Message struct {
 	Track string     `json:"track,omitempty"`
 	Layer *int       `json:"layer,omitempty"`
 	Peers []PeerInfo `json:"peers,omitempty"`
+	// Self describes the receiving participant in a joined message.
+	Self *PeerInfo `json:"self,omitempty"`
+	// Peer describes the participant in a peer-joined message.
+	Peer *PeerInfo `json:"peer,omitempty"`
 	// Text is a chat message.
 	Text string `json:"text,omitempty"`
 	// Hand is whether the participant named by ID has a raised hand.
@@ -35,6 +39,9 @@ type PeerInfo struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Hand bool   `json:"hand,omitempty"`
+	// Verified is true for a participant signed in through m1ngsama ID.
+	Verified  bool `json:"verified,omitempty"`
+	Moderator bool `json:"moderator,omitempty"`
 }
 
 const (
@@ -113,6 +120,11 @@ func parseClientMessage(data []byte) (Message, error) {
 		if m.Hand == nil {
 			return m, fmt.Errorf("hand needs a hand field")
 		}
+	case "mute", "remove":
+		if m.ID == "" {
+			return m, fmt.Errorf("%s needs the id of a participant", m.Type)
+		}
+	case "end":
 	default:
 		return m, fmt.Errorf("unknown message type %q", m.Type)
 	}

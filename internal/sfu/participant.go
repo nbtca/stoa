@@ -41,6 +41,8 @@ type participant struct {
 	failed atomic.Bool
 	// closing is closed once the close handshake for a failure has finished.
 	closing chan struct{}
+	admit   func(room string) (Admission, error)
+	access  Admission
 
 	room *Room
 	pub  *webrtc.PeerConnection
@@ -60,7 +62,7 @@ type participant struct {
 	chatTokens  tokens
 }
 
-func serveParticipant(readCtx context.Context, srv *Server, ws *websocket.Conn) {
+func serveParticipant(readCtx context.Context, srv *Server, ws *websocket.Conn, admit func(room string) (Admission, error)) {
 	// Cancelling the context passed to ws.Read closes the TCP connection at once, before
 	// a close frame can go out. So reads use readCtx, and ending the session cancels only ctx.
 	ctx, cancel := context.WithCancel(readCtx)
@@ -74,6 +76,7 @@ func serveParticipant(readCtx context.Context, srv *Server, ws *websocket.Conn) 
 		published: make(map[string]*track),
 		subs:      make(map[*track]subscription),
 		closing:   make(chan struct{}),
+		admit:     admit,
 	}
 	go p.q.run()
 	go p.writeLoop(ctx)
@@ -189,6 +192,8 @@ func (p *participant) handle(m Message) {
 		p.chat(m.Text)
 	case "hand":
 		p.setHand(*m.Hand)
+	case "mute", "remove", "end":
+		p.moderate(m.Type, m.ID)
 	}
 }
 
@@ -203,6 +208,25 @@ func (p *participant) chat(text string) {
 	}
 	room := p.room
 	room.q.push(func() { room.chat(p, text) })
+}
+
+// moderate asks the room to mute or remove the participant named by target, or to end
+// the meeting. Only moderators may.
+func (p *participant) moderate(action, target string) {
+	if p.room == nil || !p.access.Moderator {
+		p.send(Message{Type: "error", Error: "only the room's moderator can do that"})
+		return
+	}
+	room := p.room
+	room.q.push(func() { room.moderate(p, action, target) })
+}
+
+// removed ends this participant's session with a reason the client shows.
+func (p *participant) removed(reason string) {
+	if p.closed {
+		return
+	}
+	p.fail(errors.New(reason))
 }
 
 func (p *participant) setHand(raised bool) {
@@ -225,7 +249,16 @@ func (p *participant) join(m Message) {
 		p.send(Message{Type: "error", Error: "already joined"})
 		return
 	}
-	var err error
+	access, err := p.admit(m.Room)
+	if errors.Is(err, ErrNoRoom) {
+		p.fail(errors.New("this room does not exist"))
+		return
+	}
+	if err != nil {
+		p.fail(err)
+		return
+	}
+	p.access = access
 	if p.pub, err = p.newPeerConnection(targetPub); err != nil {
 		p.fail(err)
 		return
@@ -238,6 +271,9 @@ func (p *participant) join(m Message) {
 		p.q.push(func() { p.onTrack(remote) })
 	})
 	p.name = m.Name
+	if access.Name != "" {
+		p.name = access.Name
+	}
 	p.room = p.srv.acquire(m.Room)
 	p.room.q.push(func() { p.room.join(p) })
 }

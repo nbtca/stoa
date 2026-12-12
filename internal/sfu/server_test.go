@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -452,5 +453,134 @@ func TestScreenTracksUseTheirOwnStream(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("tracks not received within 10 s: %v", want)
 		}
+	}
+}
+
+// newAdmitServer starts a server whose only room is "r", moderated by whoever connects
+// with ?as=mod. Others join as guests, and other rooms do not exist.
+func newAdmitServer(t *testing.T) string {
+	t.Helper()
+	srv, err := NewServer(Config{Admit: func(r *http.Request, room string) (Admission, error) {
+		if room != "r" {
+			return Admission{}, ErrNoRoom
+		}
+		if r.URL.Query().Get("as") == "mod" {
+			return Admission{User: "sub-mod", Name: "Moderator", Moderator: true}, nil
+		}
+		return Admission{}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(srv)
+	t.Cleanup(func() {
+		hs.Close()
+		_ = srv.Close()
+	})
+	return "ws" + strings.TrimPrefix(hs.URL, "http")
+}
+
+func closeReason(t *testing.T, ctx context.Context, ws *websocket.Conn) string {
+	t.Helper()
+	for {
+		_, _, err := ws.Read(ctx)
+		if err == nil {
+			continue
+		}
+		var ce websocket.CloseError
+		if !errors.As(err, &ce) {
+			t.Fatalf("read: err = %v, want a close frame", err)
+		}
+		return ce.Reason
+	}
+}
+
+func TestJoiningAMissingRoomFails(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws := dial(t, ctx, newAdmitServer(t))
+	write(t, ctx, ws, Message{Type: "join", Room: "other", Name: "a"})
+	if reason := closeReason(t, ctx, ws); !strings.Contains(reason, "does not exist") {
+		t.Errorf("close reason = %q, want that the room does not exist", reason)
+	}
+}
+
+func TestSignedInNameAndRolesAreShown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := newAdmitServer(t)
+	_, joinedMod := joinRoom(t, ctx, url+"?as=mod", "chosen name")
+	if s := joinedMod.Self; s == nil || s.Name != "Moderator" || !s.Verified || !s.Moderator {
+		t.Fatalf("moderator's own info = %+v, want the ID name, verified, moderator", s)
+	}
+	_, joinedGuest := joinRoom(t, ctx, url, "guest")
+	if s := joinedGuest.Self; s == nil || s.Verified || s.Moderator {
+		t.Errorf("guest's own info = %+v, want neither verified nor moderator", s)
+	}
+	if len(joinedGuest.Peers) != 1 || !joinedGuest.Peers[0].Moderator || joinedGuest.Peers[0].Name != "Moderator" {
+		t.Errorf("guest sees peers %+v, want the verified moderator", joinedGuest.Peers)
+	}
+}
+
+func TestGuestCannotModerate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := newAdmitServer(t)
+	_, joinedMod := joinRoom(t, ctx, url+"?as=mod", "m")
+	guest, _ := joinRoom(t, ctx, url, "g")
+	for _, m := range []Message{{Type: "remove", ID: joinedMod.ID}, {Type: "mute", ID: joinedMod.ID}, {Type: "end"}} {
+		write(t, ctx, guest, m)
+		if got := readType(t, ctx, guest, "error"); !strings.Contains(got.Error, "moderator") {
+			t.Errorf("guest %s: error = %q, want that only the moderator can", m.Type, got.Error)
+		}
+	}
+}
+
+func TestModeratorMutesAndRemoves(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := newAdmitServer(t)
+	mod, _ := joinRoom(t, ctx, url+"?as=mod", "m")
+	guest, joinedGuest := joinRoom(t, ctx, url, "g")
+
+	write(t, ctx, mod, Message{Type: "mute", ID: joinedGuest.ID})
+	if m := readType(t, ctx, guest, "mute"); m.Name != "Moderator" {
+		t.Errorf("mute message = %+v, want it to name the moderator", m)
+	}
+	write(t, ctx, mod, Message{Type: "remove", ID: joinedGuest.ID})
+	if reason := closeReason(t, ctx, guest); reason != reasonRemoved {
+		t.Errorf("removed guest's close reason = %q, want %q", reason, reasonRemoved)
+	}
+	if m := readType(t, ctx, mod, "peer-left"); m.ID != joinedGuest.ID {
+		t.Errorf("peer-left for %q, want the removed guest %q", m.ID, joinedGuest.ID)
+	}
+}
+
+func TestModeratorEndsMeetingForEveryone(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := newAdmitServer(t)
+	mod, _ := joinRoom(t, ctx, url+"?as=mod", "m")
+	a, _ := joinRoom(t, ctx, url, "a")
+	b, _ := joinRoom(t, ctx, url, "b")
+	write(t, ctx, mod, Message{Type: "end"})
+	for name, ws := range map[string]*websocket.Conn{"moderator": mod, "a": a, "b": b} {
+		if reason := closeReason(t, ctx, ws); reason != reasonEnded {
+			t.Errorf("%s close reason = %q, want %q", name, reason, reasonEnded)
+		}
+	}
+}
+
+// A page on another site must not open a session that carries the visitor's cookie.
+func TestCrossSiteWebSocketIsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := newTestServer(t)
+	_, res, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {"https://evil.example"}}})
+	if err == nil {
+		t.Fatal("dial from another origin succeeded, want it refused")
+	}
+	if res == nil || res.StatusCode != http.StatusForbidden {
+		t.Errorf("dial from another origin: response %v, want 403", res)
 	}
 }
