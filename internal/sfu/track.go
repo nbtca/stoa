@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/rtcp"
@@ -13,6 +14,11 @@ import (
 )
 
 const keyframeInterval = 500 * time.Millisecond
+
+// layerTimeout is how long a layer may go without packets before subscribers that asked
+// for it fall back to another layer. Chrome pauses its high encoding when bandwidth drops,
+// and a publisher without simulcast never sends it.
+const layerTimeout = time.Second
 
 // Simulcast layers, lowest first. A publisher without simulcast sends only layer 0.
 const (
@@ -47,6 +53,36 @@ type track struct {
 	downs []*downTrack
 
 	pli [numLayers]throttle
+	// lastPacket holds, per layer, the Unix nanoseconds of the latest packet read.
+	lastPacket [numLayers]atomic.Int64
+}
+
+// live reports which layers have sent a packet within layerTimeout of now.
+func (t *track) live(now int64) [numLayers]bool {
+	var l [numLayers]bool
+	for i := range l {
+		l[i] = now-t.lastPacket[i].Load() < int64(layerTimeout)
+	}
+	return l
+}
+
+// pickLayer returns want if it is live, otherwise the nearest live layer below it, then
+// above it. With no live layer it returns want.
+func pickLayer(want int, live [numLayers]bool) int {
+	if live[want] {
+		return want
+	}
+	for l := want - 1; l >= 0; l-- {
+		if live[l] {
+			return l
+		}
+	}
+	for l := want + 1; l < numLayers; l++ {
+		if live[l] {
+			return l
+		}
+	}
+	return want
 }
 
 func (t *track) addLayer(layer int, remote *webrtc.TrackRemote) {
@@ -99,13 +135,16 @@ func (t *track) forward(layer int, remote *webrtc.TrackRemote) {
 			}
 			vp8, keyframe = &d, kf
 		}
+		now := time.Now().UnixNano()
+		t.lastPacket[layer].Store(now)
+		live := t.live(now)
 		t.mu.RLock()
 		downs := t.downs
 		t.mu.RUnlock()
 		waiting := false
 		for _, d := range downs {
 			// A write fails only while the subscriber's connection is closing.
-			w, _ := d.write(layer, &pkt.Header, pkt.Payload, vp8, keyframe)
+			w, _ := d.write(layer, &pkt.Header, pkt.Payload, vp8, keyframe, live)
 			waiting = waiting || w
 		}
 		// Keep asking until every subscriber that wants this layer has its keyframe.

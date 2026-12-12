@@ -21,7 +21,10 @@ type downTrack struct {
 	pt     uint8
 	stream webrtc.TrackLocalWriter
 	rw     rewriter
-	hdr    rtp.Header
+	// want is the layer the subscriber asked for; rw.target is the one being sent or
+	// switched to, which differs while want has no packets.
+	want int
+	hdr  rtp.Header
 	// payload holds a rewritten VP8 descriptor plus payload when PictureIDs change.
 	payload [maxPayloadSize]byte
 }
@@ -29,7 +32,7 @@ type downTrack struct {
 const maxPayloadSize = 1500
 
 func newDownTrack(id, streamID string, codec webrtc.RTPCodecCapability, layer int) *downTrack {
-	return &downTrack{id: id, streamID: streamID, codec: codec, rw: rewriter{target: layer}}
+	return &downTrack{id: id, streamID: streamID, codec: codec, want: layer, rw: rewriter{target: layer}}
 }
 
 func (d *downTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
@@ -64,14 +67,15 @@ func (d *downTrack) Kind() webrtc.RTPCodecType {
 	return webrtc.RTPCodecTypeVideo
 }
 
-// setLayer chooses the simulcast layer to forward. The switch happens at that layer's next keyframe.
+// setLayer chooses the simulcast layer to forward. The switch happens at that layer's
+// next keyframe, or at another layer's if this one is not being sent.
 func (d *downTrack) setLayer(layer int) {
 	d.mu.Lock()
-	d.rw.target = layer
+	d.want = layer
 	d.mu.Unlock()
 }
 
-// layer reports the layer this subscriber wants.
+// layer reports the layer this subscriber is receiving or switching to.
 func (d *downTrack) layer() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -79,14 +83,15 @@ func (d *downTrack) layer() int {
 }
 
 // write forwards one packet from simulcast layer src. hdr and payload belong to the caller
-// and are not modified; vp8 is nil for audio. waiting reports that this subscriber wants
-// layer src but has not received a keyframe from it yet.
-func (d *downTrack) write(src int, hdr *rtp.Header, payload []byte, vp8 *vp8Descriptor, keyframe bool) (waiting bool, err error) {
+// and are not modified; vp8 is nil for audio. live marks the layers currently arriving.
+// waiting reports that this subscriber needs a keyframe from layer src before it can switch to it.
+func (d *downTrack) write(src int, hdr *rtp.Header, payload []byte, vp8 *vp8Descriptor, keyframe bool, live [numLayers]bool) (waiting bool, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.stream == nil {
 		return false, errUnbound
 	}
+	d.rw.target = pickLayer(d.want, live)
 	o, ok := d.rw.next(src, hdr.SequenceNumber, hdr.Timestamp, vp8, keyframe)
 	waiting = src == d.rw.target && (!d.rw.started || d.rw.src != src)
 	if !ok {
