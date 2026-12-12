@@ -214,6 +214,80 @@ button:disabled {
   object-fit: contain;
 }
 
+.tile .badge {
+  margin-left: 0.4rem;
+  padding: 0 0.35rem;
+  border-radius: 0.3rem;
+  background: rgb(59 108 246 / 0.85);
+  font-size: 0.75rem;
+}
+
+.tile .moderate {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  display: none;
+  gap: 0.4rem;
+}
+
+.tile:hover .moderate,
+.tile:focus-within .moderate {
+  display: flex;
+}
+
+.tile .moderate button {
+  padding: 0.3rem 0.6rem;
+  background: rgb(0 0 0 / 0.65);
+  font-size: 0.8rem;
+}
+
+.account {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  margin: 0;
+  color: #a8a9ad;
+}
+
+button.link {
+  padding: 0;
+  background: none;
+  color: #8aa8ff;
+  text-decoration: underline;
+}
+
+.rooms h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+
+.rooms ul {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rooms li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.rooms li span {
+  color: #a8a9ad;
+}
+
+.lobby a {
+  color: #8aa8ff;
+}
+
+[role="status"] {
+  margin: 0;
+  color: #ffd37a;
+}
+
 .tile .hand {
   margin-right: 0.35rem;
 }

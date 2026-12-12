@@ -2,10 +2,21 @@ import { signal } from "@preact/signals";
 
 import type { Layer } from "./layers.ts";
 
+export type PeerInfo = {
+  id: string;
+  name: string;
+  hand?: boolean;
+  /** Signed in through m1ngsama ID. */
+  verified?: boolean;
+  moderator?: boolean;
+};
+
 export type Peer = {
   id: string;
   name: string;
   hand: boolean;
+  verified: boolean;
+  moderator: boolean;
   stream: MediaStream | null;
   screen: MediaStream | null;
 };
@@ -38,13 +49,9 @@ const cameraEncodings: Array<RTCRtpEncodingParameters> = [
 ];
 
 type ServerMessage =
-  | {
-      type: "joined";
-      id: string;
-      room: string;
-      peers?: Array<{ id: string; name: string; hand?: boolean }>;
-    }
-  | { type: "peer-joined"; id: string; name: string }
+  | { type: "joined"; id: string; room: string; self: PeerInfo; peers?: Array<PeerInfo> }
+  | { type: "peer-joined"; id: string; name: string; peer: PeerInfo }
+  | { type: "mute"; id: string; name: string }
   | { type: "peer-left"; id: string }
   | { type: "offer"; target: "sub"; sdp: string }
   | { type: "answer"; target: "pub"; sdp: string }
@@ -58,7 +65,29 @@ type ClientMessage =
   | { type: "answer"; target: "sub"; sdp: string }
   | { type: "layer"; id: string; track: string; layer: Layer }
   | { type: "chat"; text: string }
-  | { type: "hand"; hand: boolean };
+  | { type: "hand"; hand: boolean }
+  | { type: "mute"; id: string }
+  | { type: "remove"; id: string }
+  | { type: "end" };
+
+// The server ends a session with these reasons; anything else is shown as it is.
+const closeReasons = new Map([
+  ["removed by the moderator", "主持人已将你移出会议"],
+  ["the moderator ended the meeting", "主持人结束了会议"],
+  ["this room does not exist", "这个会议室不存在"],
+]);
+
+function peer(info: PeerInfo): Peer {
+  return {
+    id: info.id,
+    name: info.name,
+    hand: info.hand ?? false,
+    verified: info.verified ?? false,
+    moderator: info.moderator ?? false,
+    stream: null,
+    screen: null,
+  };
+}
 
 export type SessionState = "connecting" | "joined" | "closed";
 
@@ -70,6 +99,13 @@ export class Session {
   readonly chat = signal<ReadonlyArray<ChatMessage>>([]);
   readonly hand = signal(false);
   readonly screen = signal<MediaStream | null>(null);
+  readonly self = signal<PeerInfo | null>(null);
+  readonly mic = signal(true);
+  readonly camera = signal(true);
+  /** A one-off message for the person, such as being muted by the moderator. */
+  readonly notice = signal<string | null>(null);
+
+  #local: MediaStream;
 
   #id = "";
   #chatSeq = 0;
@@ -86,6 +122,7 @@ export class Session {
   #reoffer = false;
 
   constructor(room: string, name: string, local: MediaStream) {
+    this.#local = local;
     for (const track of local.getTracks()) {
       const init: RTCRtpTransceiverInit = { direction: "sendonly", streams: [local] };
       if (track.kind === "video" && simulcast) {
@@ -133,7 +170,8 @@ export class Session {
     };
     this.#ws.onclose = ({ reason }) => {
       if (this.state.value !== "closed") {
-        this.#fail(reason ? `服务器结束了会话：${reason}` : "与服务器的连接已断开");
+        const known = closeReasons.get(reason);
+        this.#fail(known ?? (reason ? `服务器结束了会话：${reason}` : "与服务器的连接已断开"));
       }
     };
   }
@@ -234,6 +272,38 @@ export class Session {
     });
   }
 
+  setMic(on: boolean) {
+    for (const track of this.#local.getAudioTracks()) {
+      track.enabled = on;
+    }
+    this.mic.value = on;
+    if (on) {
+      this.notice.value = null;
+    }
+  }
+
+  setCamera(on: boolean) {
+    for (const track of this.#local.getVideoTracks()) {
+      track.enabled = on;
+    }
+    this.camera.value = on;
+  }
+
+  /** Moderator only: asks a participant to turn off their microphone. */
+  mute(id: string) {
+    this.#send({ type: "mute", id });
+  }
+
+  /** Moderator only: removes a participant from the meeting. */
+  remove(id: string) {
+    this.#send({ type: "remove", id });
+  }
+
+  /** Moderator only: ends the meeting for everyone. */
+  end() {
+    this.#send({ type: "end" });
+  }
+
   sendChat(text: string) {
     this.#send({ type: "chat", text });
   }
@@ -257,23 +327,18 @@ export class Session {
     switch (message.type) {
       case "joined": {
         const peers = new Map<string, Peer>();
-        for (const { id, name, hand } of message.peers ?? []) {
-          peers.set(id, { id, name, hand: hand ?? false, stream: null, screen: null });
+        for (const info of message.peers ?? []) {
+          peers.set(info.id, peer(info));
         }
         this.#id = message.id;
+        this.self.value = message.self;
         this.peers.value = peers;
         this.state.value = "joined";
         this.#offer();
         break;
       }
       case "peer-joined":
-        this.peers.value = new Map(this.peers.value).set(message.id, {
-          id: message.id,
-          name: message.name,
-          hand: false,
-          stream: null,
-          screen: null,
-        });
+        this.peers.value = new Map(this.peers.value).set(message.id, peer(message.peer));
         break;
       case "peer-left": {
         this.#layers.delete(message.id);
@@ -308,6 +373,12 @@ export class Session {
         this.chat.value = [...this.chat.value.slice(1 - maxChatMessages), entry];
         break;
       }
+      case "mute":
+        if (this.mic.value) {
+          this.setMic(false);
+          this.notice.value = `${message.name} 关闭了你的麦克风`;
+        }
+        break;
       case "hand":
         if (message.id === this.#id) {
           this.hand.value = message.hand;

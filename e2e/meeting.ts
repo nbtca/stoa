@@ -1,18 +1,40 @@
-// Starts the server with the built web client, joins one room from several headless
-// browsers with fake camera and microphone, and checks that each one receives
-// everyone else's audio and video. Run `go build -o bin/stoa ./cmd/stoa` and
-// `vp run web#build` first.
+// Starts the server with the built web client and a stand-in for m1ngsama ID. The room's
+// owner signs in and creates a room, then guests join it from headless browsers with fake
+// camera and microphone, and the test checks media, chat, screen sharing, and moderation.
+// Run `go build -o bin/stoa ./cmd/stoa` and `vp run web#build` first.
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Browser, chromium, type Page } from "playwright";
+import { startIssuer } from "./issuer.ts";
 
 const peers = Number(process.env.PEERS ?? 3);
-const httpAddr = "127.0.0.1:18080";
+// Both on localhost, so the hand-off form post counts as same-site and the Lax state
+// cookie used over plain HTTP still arrives.
+const httpAddr = "localhost:18080";
+const issuerAddr = "localhost:18081";
 const base = `http://${httpAddr}`;
+const data = mkdtempSync(joinPath(tmpdir(), "stoa-e2e-"));
 
+const issuer = await startIssuer(issuerAddr);
 const server = spawn(
   "bin/stoa",
-  ["-http", httpAddr, "-ice-port", "17881", "-static", "apps/web/dist"],
+  [
+    "-http",
+    httpAddr,
+    "-ice-port",
+    "17881",
+    "-static",
+    "apps/web/dist",
+    "-origin",
+    base,
+    "-issuer",
+    `http://${issuerAddr}`,
+    "-data",
+    data,
+  ],
   {
     stdio: ["ignore", "inherit", "inherit"],
   },
@@ -85,13 +107,36 @@ function screenWidths(page: Page): Promise<Array<number>> {
   );
 }
 
-async function join(browser: Browser, name: string): Promise<Page> {
+async function newPage(browser: Browser, name: string): Promise<Page> {
   const context = await browser.newContext({ permissions: ["camera", "microphone"] });
+  await context.addCookies([
+    { name: "who", value: encodeURIComponent(name), url: `http://${issuerAddr}` },
+  ]);
   const page = await context.newPage();
   page.on("pageerror", (error) => process.stderr.write(`[${name}] page error: ${String(error)}\n`));
+  return page;
+}
+
+// Signs in as name, creates the room "e2e", and joins it as its moderator.
+async function createAndJoin(browser: Browser, name: string): Promise<Page> {
+  const page = await newPage(browser, name);
+  await page.goto(base);
+  await page.getByRole("button", { name: "用 m1ngsama ID 登录" }).click();
+  await page.getByText(`已登录为 ${name}`).waitFor();
+  await page.getByLabel("会议名称").fill("端到端测试");
+  await page.getByLabel("会议室地址").fill("e2e");
+  await page.getByRole("button", { name: "创建会议室" }).click();
+  await page.getByRole("heading", { name: "端到端测试" }).waitFor();
+  await page.getByRole("button", { name: "加入会议" }).click();
+  await page.locator(".meeting").waitFor();
+  return page;
+}
+
+async function join(browser: Browser, name: string): Promise<Page> {
+  const page = await newPage(browser, name);
   await page.goto(`${base}/r/e2e`);
   await page.getByLabel("你的名字").fill(name);
-  await page.getByRole("button", { name: "加入" }).click();
+  await page.getByRole("button", { name: "加入会议" }).click();
   await page.locator(".meeting").waitFor();
   return page;
 }
@@ -107,8 +152,8 @@ try {
       "--use-fake-ui-for-media-stream",
     ],
   });
-  const pages: Array<Page> = [];
-  for (let i = 0; i < peers; i++) {
+  const pages: Array<Page> = [await createAndJoin(browser, "peer-0")];
+  for (let i = 1; i < peers; i++) {
     pages.push(await join(browser, `peer-${i}`));
   }
 
@@ -198,27 +243,50 @@ try {
     process.stderr.write("ok: a screen was shared and stopped twice, seen by every peer\n");
   }
 
-  await pages[0]?.getByRole("button", { name: "离开" }).click();
-  const leftDeadline = Date.now() + 5000;
-  let remaining: Array<Stats> = [];
-  while (Date.now() < leftDeadline) {
-    remaining = await Promise.all(pages.slice(1).map(stats));
-    if (remaining.every((s) => s.tiles === want - 1)) {
-      break;
-    }
-    await sleep(100);
-  }
-  if (!remaining.every((s) => s.tiles === want - 1)) {
-    throw new Error("the other peers still show the peer that left");
-  }
+  const leaver = pages.at(-1);
+  const stay = pages.slice(0, -1);
+  await leaver?.getByRole("button", { name: "离开" }).click();
+  await waitFor("the other peers to drop the peer that left", async () => {
+    const remaining = await Promise.all(stay.map(stats));
+    return remaining.every((s) => s.tiles === want - 1);
+  });
   process.stderr.write(
     `ok: ${peers} peers exchanged audio and video, and a leave was seen by all\n`,
   );
+
+  const [moderator, guest, ...others] = stay;
+  if (moderator && guest) {
+    const badges = await guest.locator(".tile .badge", { hasText: "主持人" }).count();
+    if (badges !== 1) {
+      throw new Error(`a guest sees ${badges} moderator badges, want 1`);
+    }
+    const guestTile = moderator.locator(".tile", { hasText: "peer-1" });
+    await guestTile.hover();
+    await guestTile.getByRole("button", { name: "静音" }).click();
+    await guest.getByRole("button", { name: "开麦克风" }).waitFor();
+    await guest.getByText("peer-0 关闭了你的麦克风").waitFor();
+
+    moderator.once("dialog", (dialog) => void dialog.accept());
+    await guestTile.hover();
+    await guestTile.getByRole("button", { name: "移出" }).click();
+    await guest.getByText("主持人已将你移出会议").waitFor();
+    process.stderr.write("ok: the moderator muted and removed a guest\n");
+
+    moderator.once("dialog", (dialog) => void dialog.accept());
+    await moderator.getByRole("button", { name: "结束会议" }).click();
+    for (const page of others) {
+      await page.getByText("主持人结束了会议").waitFor();
+    }
+    await moderator.getByRole("button", { name: "加入会议" }).waitFor();
+    process.stderr.write("ok: the moderator ended the meeting for everyone\n");
+  }
 } catch (error) {
   failed = true;
   process.stderr.write(`${String(error)}\n`);
 } finally {
   await browser?.close();
   server.kill("SIGTERM");
+  issuer.close();
+  rmSync(data, { force: true, recursive: true });
 }
 process.exitCode = failed ? 1 : 0;

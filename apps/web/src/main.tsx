@@ -1,6 +1,17 @@
 import { signal } from "@preact/signals";
-import { render } from "preact";
+import { type ComponentChildren, render } from "preact";
 import { useCallback, useEffect, useRef } from "preact/hooks";
+import {
+  createRoom,
+  errorMessage,
+  me as fetchMe,
+  type Me,
+  myRooms as fetchMyRooms,
+  room as fetchRoom,
+  type RoomInfo,
+  signIn,
+  signOut,
+} from "./api.ts";
 import { type Layer, watchLayer } from "./layers.ts";
 import { type ChatMessage, type Peer, Session } from "./session.ts";
 import "./style.css";
@@ -9,19 +20,43 @@ const session = signal<Session | null>(null);
 const localStream = signal<MediaStream | null>(null);
 const joinError = signal<string | null>(null);
 const chatOpen = signal(false);
+/** undefined while loading, null for a guest. */
+const me = signal<Me | null | undefined>(undefined);
+/** The room at /r/<name>: undefined while loading, null if it does not exist. */
+const currentRoom = signal<RoomInfo | null | undefined>(undefined);
+const myRooms = signal<ReadonlyArray<RoomInfo>>([]);
+/** Shown on the room page after a session ends, such as being removed. */
+const endedReason = signal<string | null>(null);
 
-function roomFromPath(): string {
+function roomFromPath(): string | null {
   const match = /^\/r\/([a-z0-9][a-z0-9-]{0,62})$/.exec(location.pathname);
-  return match?.[1] ?? "";
+  return match?.[1] ?? null;
+}
+
+async function load() {
+  me.value = await fetchMe().catch(() => null);
+  const name = roomFromPath();
+  if (name) {
+    currentRoom.value = await fetchRoom(name).catch(() => null);
+  } else if (me.value) {
+    myRooms.value = await fetchMyRooms().catch(() => []);
+  }
 }
 
 async function join(room: string, name: string) {
   joinError.value = null;
+  endedReason.value = null;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
     localStream.value = stream;
-    history.replaceState(null, "", `/r/${room}`);
-    session.value = new Session(room, name, stream);
+    const current = new Session(room, name, stream);
+    session.value = current;
+    current.state.subscribe((state) => {
+      if (state === "closed" && session.value === current) {
+        endedReason.value = current.error.value;
+        leave();
+      }
+    });
   } catch {
     joinError.value = "无法打开摄像头或麦克风，请在浏览器设置里允许访问后重试";
   }
@@ -60,19 +95,25 @@ function Video({
 }
 
 function Tile({
+  children,
   hand,
   label,
+  moderator = false,
   muted,
   onLayer,
   screen = false,
   stream,
+  verified = false,
 }: {
+  children?: ComponentChildren;
   hand: boolean;
   label: string;
+  moderator?: boolean;
   muted: boolean;
   onLayer?: ((layer: Layer) => void) | undefined;
   screen?: boolean;
   stream: MediaStream | null;
+  verified?: boolean;
 }) {
   return (
     <figure className={screen ? "tile screen" : "tile"}>
@@ -84,47 +125,179 @@ function Tile({
           </span>
         )}
         {label}
+        {moderator && <span className="badge">主持人</span>}
+        {verified && !moderator && (
+          <span className="badge" title="已通过 m1ngsama ID 登录">
+            已验证
+          </span>
+        )}
       </figcaption>
+      {children}
     </figure>
   );
 }
 
 function RemoteTile({ current, peer }: { current: Session; peer: Peer }) {
   const onLayer = useCallback((layer: Layer) => current.setLayer(peer, layer), [current, peer]);
+  const moderating = current.self.value?.moderator === true;
   return (
-    <Tile hand={peer.hand} label={peer.name} muted={false} onLayer={onLayer} stream={peer.stream} />
+    <Tile
+      hand={peer.hand}
+      label={peer.name}
+      moderator={peer.moderator}
+      muted={false}
+      onLayer={onLayer}
+      stream={peer.stream}
+      verified={peer.verified}
+    >
+      {moderating && (
+        <div className="moderate">
+          <button onClick={() => current.mute(peer.id)} type="button">
+            静音
+          </button>
+          <button
+            onClick={() => {
+              if (confirm(`将 ${peer.name} 移出会议？`)) {
+                current.remove(peer.id);
+              }
+            }}
+            type="button"
+          >
+            移出
+          </button>
+        </div>
+      )}
+    </Tile>
   );
 }
 
-function onSubmit(event: SubmitEvent) {
-  event.preventDefault();
-  const data = new FormData(event.currentTarget as HTMLFormElement);
-  void join(String(data.get("room")), String(data.get("name")).trim());
+function SignedIn() {
+  const person = me.value;
+  if (person === undefined) {
+    return null;
+  }
+  return person ? (
+    <p className="account">
+      已登录为 {person.name}
+      <button className="link" onClick={() => void signOut()} type="button">
+        退出登录
+      </button>
+    </p>
+  ) : (
+    <p className="account">
+      <button className="link" onClick={() => signIn(location.pathname)} type="button">
+        用 m1ngsama ID 登录
+      </button>
+    </p>
+  );
 }
 
-function Lobby() {
+const createError = signal<string | null>(null);
+
+function onCreate(event: SubmitEvent) {
+  event.preventDefault();
+  const data = new FormData(event.currentTarget as HTMLFormElement);
+  const name = String(data.get("name"));
+  createError.value = null;
+  createRoom(name, String(data.get("title")).trim())
+    .then(() => {
+      location.href = `/r/${name}`;
+    })
+    .catch((error: unknown) => {
+      createError.value = errorMessage(error, "暂时无法创建会议室");
+    });
+}
+
+function Home() {
+  const person = me.value;
   return (
     <main className="lobby">
       <h1>Stoa</h1>
-      <form onSubmit={onSubmit}>
-        <label>
-          房间
-          <input
-            autoComplete="off"
-            defaultValue={roomFromPath()}
-            name="room"
-            pattern="[a-z0-9][a-z0-9\-]{0,62}"
-            required
-            title="小写字母、数字或连字符"
-          />
-        </label>
-        <label>
-          你的名字
-          <input maxLength={64} name="name" required />
-        </label>
-        <button type="submit">加入</button>
+      <SignedIn />
+      {person === null && <p>登录后可以创建会议室。参加别人的会议只需打开对方发来的链接。</p>}
+      {person && (
+        <>
+          <form onSubmit={onCreate}>
+            <label>
+              会议名称
+              <input maxLength={100} name="title" required />
+            </label>
+            <label>
+              会议室地址
+              <input
+                autoComplete="off"
+                name="name"
+                pattern="[a-z0-9][a-z0-9\-]{0,62}"
+                required
+                title="小写字母、数字或连字符"
+              />
+            </label>
+            <button type="submit">创建会议室</button>
+            {createError.value && <p role="alert">{createError.value}</p>}
+          </form>
+          {myRooms.value.length > 0 && (
+            <section aria-label="我的会议室" className="rooms">
+              <h2>我的会议室</h2>
+              <ul>
+                {myRooms.value.map((r) => (
+                  <li key={r.name}>
+                    <a href={`/r/${r.name}`}>{r.title}</a>
+                    <span>/r/{r.name}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
+      )}
+    </main>
+  );
+}
+
+function onJoin(event: SubmitEvent) {
+  event.preventDefault();
+  const room = currentRoom.value;
+  if (!room) {
+    return;
+  }
+  const data = new FormData(event.currentTarget as HTMLFormElement);
+  const name = me.value?.name ?? String(data.get("name")).trim();
+  void join(room.name, name);
+}
+
+function RoomLobby() {
+  const room = currentRoom.value;
+  if (room === undefined) {
+    return null;
+  }
+  if (room === null) {
+    return (
+      <main className="lobby">
+        <h1>这个会议室不存在</h1>
+        <p>请检查链接是否完整，或者联系发起会议的人。</p>
+        <a href="/">返回首页</a>
+      </main>
+    );
+  }
+  const person = me.value;
+  return (
+    <main className="lobby">
+      <h1>{room.title}</h1>
+      <p>由 {room.ownerName} 发起</p>
+      {endedReason.value && <p role="alert">{endedReason.value}</p>}
+      <form onSubmit={onJoin}>
+        {person ? (
+          <p>将以 {person.name} 的身份加入</p>
+        ) : (
+          <label>
+            你的名字
+            <input maxLength={64} name="name" required />
+          </label>
+        )}
+        <button type="submit">加入会议</button>
         {joinError.value && <p role="alert">{joinError.value}</p>}
       </form>
+      <SignedIn />
     </main>
   );
 }
@@ -194,6 +367,7 @@ function Meeting({ current }: { current: Session }) {
   const columns = Math.ceil(Math.sqrt(count + screens.length + (current.screen.value ? 1 : 0)));
   const joined = current.state.value === "joined";
   const hand = current.hand.value;
+  const self = current.self.value;
   return (
     <main className={chatOpen.value ? "meeting with-chat" : "meeting"}>
       <section className="grid" style={{ "--columns": columns }}>
@@ -210,7 +384,14 @@ function Meeting({ current }: { current: Session }) {
         {current.screen.value && (
           <Tile hand={false} label="我的屏幕" muted screen stream={current.screen.value} />
         )}
-        <Tile hand={hand} label="我" muted stream={localStream.value} />
+        <Tile
+          hand={hand}
+          label="我"
+          moderator={self?.moderator ?? false}
+          muted
+          stream={localStream.value}
+          verified={self?.verified ?? false}
+        />
         {peers.map((peer) => (
           <RemoteTile current={current} key={peer.id} peer={peer} />
         ))}
@@ -218,7 +399,24 @@ function Meeting({ current }: { current: Session }) {
       {chatOpen.value && <Chat current={current} />}
       <footer className="bar">
         {current.error.value && <p role="alert">{current.error.value}</p>}
+        {current.notice.value && <p role="status">{current.notice.value}</p>}
         <span>{count} 人</span>
+        <button
+          aria-pressed={!current.mic.value}
+          className="secondary"
+          onClick={() => current.setMic(!current.mic.value)}
+          type="button"
+        >
+          {current.mic.value ? "关麦克风" : "开麦克风"}
+        </button>
+        <button
+          aria-pressed={!current.camera.value}
+          className="secondary"
+          onClick={() => current.setCamera(!current.camera.value)}
+          type="button"
+        >
+          {current.camera.value ? "关摄像头" : "开摄像头"}
+        </button>
         <button
           aria-pressed={hand}
           className="secondary"
@@ -249,6 +447,20 @@ function Meeting({ current }: { current: Session }) {
         >
           聊天
         </button>
+        {self?.moderator && (
+          <button
+            className="leave"
+            disabled={!joined}
+            onClick={() => {
+              if (confirm("结束会议后所有人都会离开，确定结束吗？")) {
+                current.end();
+              }
+            }}
+            type="button"
+          >
+            结束会议
+          </button>
+        )}
         <button className="leave" onClick={leave} type="button">
           离开
         </button>
@@ -259,10 +471,14 @@ function Meeting({ current }: { current: Session }) {
 
 function App() {
   const current = session.value;
-  return current ? <Meeting current={current} /> : <Lobby />;
+  if (current) {
+    return <Meeting current={current} />;
+  }
+  return roomFromPath() ? <RoomLobby /> : <Home />;
 }
 
 const root = document.getElementById("app");
 if (root) {
   render(<App />, root);
+  await load();
 }
