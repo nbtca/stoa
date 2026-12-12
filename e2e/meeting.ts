@@ -1,6 +1,7 @@
 // Starts the server with the built web client and a stand-in for m1ngsama ID. The room's
 // owner signs in and creates a room, then guests join it from headless browsers with fake
-// camera and microphone, and the test checks media, chat, screen sharing, and moderation.
+// camera and microphone, and the test checks media, chat, screen sharing, moderation, and
+// that every microphone was recorded.
 // Run `go build -o bin/stoa ./cmd/stoa` and `vp run web#build` first.
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -117,7 +118,7 @@ async function newPage(browser: Browser, name: string): Promise<Page> {
   return page;
 }
 
-// Signs in as name, creates the room "e2e", and joins it as its moderator.
+// Signs in as name, creates the recorded room "e2e", and joins it as its moderator.
 async function createAndJoin(browser: Browser, name: string): Promise<Page> {
   const page = await newPage(browser, name);
   await page.goto(base);
@@ -125,6 +126,7 @@ async function createAndJoin(browser: Browser, name: string): Promise<Page> {
   await page.getByText(`已登录为 ${name}`).waitFor();
   await page.getByLabel("会议名称").fill("端到端测试");
   await page.getByLabel("会议室地址").fill("e2e");
+  await page.getByLabel("自动录音", { exact: false }).check();
   await page.getByRole("button", { name: "创建会议室" }).click();
   await page.getByRole("heading", { name: "端到端测试" }).waitFor();
   await page.getByRole("button", { name: "加入会议" }).click();
@@ -135,6 +137,7 @@ async function createAndJoin(browser: Browser, name: string): Promise<Page> {
 async function join(browser: Browser, name: string): Promise<Page> {
   const page = await newPage(browser, name);
   await page.goto(`${base}/r/e2e`);
+  await page.getByText("这个会议室会录音", { exact: false }).waitFor();
   await page.getByLabel("你的名字").fill(name);
   await page.getByRole("button", { name: "加入会议" }).click();
   await page.locator(".meeting").waitFor();
@@ -156,6 +159,11 @@ try {
   for (let i = 1; i < peers; i++) {
     pages.push(await join(browser, `peer-${i}`));
   }
+
+  for (const page of pages) {
+    await page.locator(".rec-badge").waitFor();
+  }
+  process.stderr.write("ok: every peer saw the recording notice and badge\n");
 
   const want = peers - 1;
   const deadline = Date.now() + 15_000;
@@ -279,6 +287,39 @@ try {
     }
     await moderator.getByRole("button", { name: "加入会议" }).waitFor();
     process.stderr.write("ok: the moderator ended the meeting for everyone\n");
+
+    const files = moderator.locator(".recordings a[download]");
+    // Chromium's fake screen capture has audio too, so each of the two shares is recorded.
+    const names = async () => (await files.allTextContents()).toSorted();
+    const expected = [
+      ...Array.from({ length: peers }, (_, i) => `peer-${i}`),
+      "peer-0 的屏幕声音",
+      "peer-0 的屏幕声音",
+    ].toSorted();
+    try {
+      await waitFor(
+        "the owner to see a recording per microphone and screen share",
+        async () => JSON.stringify(await names()) === JSON.stringify(expected),
+      );
+    } catch (error) {
+      process.stderr.write(`recordings listed: ${JSON.stringify(await names())}\n`);
+      throw error;
+    }
+    const href = await files.first().getAttribute("href");
+    const download = await moderator.request.get(`${base}${href ?? ""}`);
+    const body = await download.body();
+    if (!download.ok() || body.subarray(0, 4).toString() !== "OggS" || body.length < 4000) {
+      throw new Error(
+        `recording download: status ${download.status()}, ${body.length} bytes, starts with ${JSON.stringify(body.subarray(0, 4).toString())}`,
+      );
+    }
+    const guestView = await guest.request.get(`${base}${href ?? ""}`);
+    if (guestView.status() !== 401) {
+      throw new Error(`a guest downloading a recording got status ${guestView.status()}`);
+    }
+    process.stderr.write(
+      `ok: the owner sees ${expected.length} recordings and downloaded one of ${body.length} bytes\n`,
+    );
   }
 } catch (error) {
   failed = true;

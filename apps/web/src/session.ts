@@ -49,7 +49,14 @@ const cameraEncodings: Array<RTCRtpEncodingParameters> = [
 ];
 
 type ServerMessage =
-  | { type: "joined"; id: string; room: string; self: PeerInfo; peers?: Array<PeerInfo> }
+  | {
+      type: "joined";
+      id: string;
+      room: string;
+      self: PeerInfo;
+      peers?: Array<PeerInfo>;
+      recording?: boolean;
+    }
   | { type: "peer-joined"; id: string; name: string; peer: PeerInfo }
   | { type: "mute"; id: string; name: string }
   | { type: "peer-left"; id: string }
@@ -100,6 +107,8 @@ export class Session {
   readonly hand = signal(false);
   readonly screen = signal<MediaStream | null>(null);
   readonly self = signal<PeerInfo | null>(null);
+  /** The server records this meeting's audio. */
+  readonly recording = signal(false);
   readonly mic = signal(true);
   readonly camera = signal(true);
   /** A one-off message for the person, such as being muted by the moderator. */
@@ -332,6 +341,7 @@ export class Session {
         }
         this.#id = message.id;
         this.self.value = message.self;
+        this.recording.value = message.recording ?? false;
         this.peers.value = peers;
         this.state.value = "joined";
         this.#offer();

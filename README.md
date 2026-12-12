@@ -2,11 +2,12 @@
 
 Stoa is a self-hosted video meeting server and web client. The server is a single Go binary built on [pion/webrtc](https://github.com/pion/webrtc), and the client is a [Preact](https://preactjs.com) single-page app.
 
-Stoa is at an early stage. People who sign in through [m1ngsama ID](https://auth.m1ng.space) create rooms and moderate them. Anyone with a room's link can join as a guest. In a meeting, people exchange audio and video with simulcast, share screens, chat, and raise hands, and the room's creator can mute or remove people and end the meeting. Recording comes next; see [#8](https://github.com/m1ngsama/stoa/issues/8) for the design and plan.
+Stoa is at an early stage. People who sign in through [m1ngsama ID](https://auth.m1ng.space) create rooms and moderate them. Anyone with a room's link can join as a guest. In a meeting, people exchange audio and video with simulcast, share screens, chat, and raise hands, and the room's creator can mute or remove people and end the meeting. A creator can turn on recording for a room. Every meeting in it is then recorded as audio only, one Ogg Opus file per microphone or shared screen, and everyone sees that before and while they take part. See [#8](https://github.com/m1ngsama/stoa/issues/8) for the design and plan.
 
 ## Requirements
 
 - Go 1.27 or later
+- FFmpeg, only to run the recording tests; they are skipped without it
 - [Vite+](https://viteplus.dev), which provides `vp` and installs the pinned Node.js and pnpm
 
 ## Build and run
@@ -22,7 +23,7 @@ Open <http://localhost:8080>, sign in, and create a room. Signing in locally nee
 
 Browsers allow camera access only on `https://` pages and on `localhost`. In production, put Stoa behind a TLS reverse proxy, run it with `-origin https://meet.m1ng.space`, and open UDP port 7881 for media.
 
-Stoa keeps created rooms in `rooms.json` and the key that signs session cookies in `session.key`, both in the `-data` directory. Back up that directory; losing `session.key` signs everyone out.
+Stoa keeps created rooms in `rooms.json`, the key that signs session cookies in `session.key`, and recordings under `recordings/<room>/<meeting>/`, all in the `-data` directory. Back up that directory; losing `session.key` signs everyone out. Recordings stay until the room's creator deletes them, and an hour of one person speaking takes about 15 MB.
 
 ## Server flags
 
@@ -34,7 +35,7 @@ Stoa keeps created rooms in `rooms.json` and the key that signs session cookies 
 | `-static`    | none                      | Directory of the built web client to serve at `/`                               |
 | `-origin`    | `http://localhost:8080`   | Public origin people reach Stoa at                                              |
 | `-issuer`    | `https://auth.m1ng.space` | m1ngsama ID origin that signs people in                                         |
-| `-data`      | `data`                    | Directory for created rooms and the session key                                 |
+| `-data`      | `data`                    | Directory for created rooms, the session key, and recordings                    |
 | `-debug`     | `false`                   | Log debug messages                                                              |
 | `-version`   |                           | Print the version and exit                                                      |
 
@@ -56,6 +57,7 @@ Set `PEERS` to change how many browsers the end-to-end test starts. It defaults 
 - `internal/sfu` holds rooms, participants, signalling, and media forwarding.
 - `internal/auth` signs people in through m1ngsama ID and keeps their session in a signed cookie.
 - `internal/store` saves created rooms.
+- `internal/record` writes recordings as Ogg Opus files and lists and deletes them.
 - `internal/api` serves the HTTP endpoints for rooms.
 - `apps/web` is the web client.
 - `e2e` holds the browser test and a stand-in for m1ngsama ID that it signs in with.

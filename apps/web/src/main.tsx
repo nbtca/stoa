@@ -3,12 +3,17 @@ import { type ComponentChildren, render } from "preact";
 import { useCallback, useEffect, useRef } from "preact/hooks";
 import {
   createRoom,
+  deleteRecording,
   errorMessage,
   me as fetchMe,
   type Me,
   myRooms as fetchMyRooms,
+  type RecordedMeeting,
+  recordingURL,
+  recordings as fetchRecordings,
   room as fetchRoom,
   type RoomInfo,
+  setRecord,
   signIn,
   signOut,
 } from "./api.ts";
@@ -27,6 +32,9 @@ const currentRoom = signal<RoomInfo | null | undefined>(undefined);
 const myRooms = signal<ReadonlyArray<RoomInfo>>([]);
 /** Shown on the room page after a session ends, such as being removed. */
 const endedReason = signal<string | null>(null);
+/** The current room's recordings, loaded only for its owner. */
+const roomRecordings = signal<ReadonlyArray<RecordedMeeting>>([]);
+const ownerError = signal<string | null>(null);
 
 function roomFromPath(): string | null {
   const match = /^\/r\/([a-z0-9][a-z0-9-]{0,62})$/.exec(location.pathname);
@@ -38,8 +46,21 @@ async function load() {
   const name = roomFromPath();
   if (name) {
     currentRoom.value = await fetchRoom(name).catch(() => null);
+    await loadRecordings();
   } else if (me.value) {
     myRooms.value = await fetchMyRooms().catch(() => []);
+  }
+}
+
+async function loadRecordings() {
+  const room = currentRoom.value;
+  if (!room?.mine) {
+    return;
+  }
+  try {
+    roomRecordings.value = await fetchRecordings(room.name);
+  } catch (error) {
+    ownerError.value = errorMessage(error, "暂时无法读取录音列表");
   }
 }
 
@@ -68,6 +89,7 @@ function leave() {
     track.stop();
   }
   session.value = null;
+  void loadRecordings();
   localStream.value = null;
   chatOpen.value = false;
 }
@@ -199,7 +221,7 @@ function onCreate(event: SubmitEvent) {
   const data = new FormData(event.currentTarget as HTMLFormElement);
   const name = String(data.get("name"));
   createError.value = null;
-  createRoom(name, String(data.get("title")).trim())
+  createRoom(name, String(data.get("title")).trim(), data.get("record") === "on")
     .then(() => {
       location.href = `/r/${name}`;
     })
@@ -232,6 +254,10 @@ function Home() {
                 title="小写字母、数字或连字符"
               />
             </label>
+            <label className="check">
+              <input name="record" type="checkbox" />
+              自动录音，每场会议的音频保存在服务器上
+            </label>
             <button type="submit">创建会议室</button>
             {createError.value && <p role="alert">{createError.value}</p>}
           </form>
@@ -242,7 +268,9 @@ function Home() {
                 {myRooms.value.map((r) => (
                   <li key={r.name}>
                     <a href={`/r/${r.name}`}>{r.title}</a>
-                    <span>/r/{r.name}</span>
+                    <span>
+                      {r.record && "录音 · "}/r/{r.name}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -284,6 +312,12 @@ function RoomLobby() {
     <main className="lobby">
       <h1>{room.title}</h1>
       <p>由 {room.ownerName} 发起</p>
+      {room.record && (
+        <p className="recording-note">
+          <span className="rec-dot" />
+          这个会议室会录音，加入后你的声音会被录下并保存在服务器上
+        </p>
+      )}
       {endedReason.value && <p role="alert">{endedReason.value}</p>}
       <form onSubmit={onJoin}>
         {person ? (
@@ -298,7 +332,85 @@ function RoomLobby() {
         {joinError.value && <p role="alert">{joinError.value}</p>}
       </form>
       <SignedIn />
+      {room.mine && <OwnerPanel room={room} />}
     </main>
+  );
+}
+
+function toggleRecord(room: RoomInfo) {
+  ownerError.value = null;
+  setRecord(room.name, !room.record)
+    .then(() => {
+      currentRoom.value = { ...room, record: !room.record };
+    })
+    .catch((error: unknown) => {
+      ownerError.value = errorMessage(error, "暂时无法修改录制设置");
+    });
+}
+
+function removeRecording(room: RoomInfo, meeting: RecordedMeeting) {
+  if (!confirm("删除这场会议的全部录音？删除后无法恢复。")) {
+    return;
+  }
+  ownerError.value = null;
+  deleteRecording(room.name, meeting.id)
+    .then(() => {
+      roomRecordings.value = roomRecordings.value.filter((m) => m.id !== meeting.id);
+    })
+    .catch((error: unknown) => {
+      ownerError.value = errorMessage(error, "暂时无法删除录音");
+    });
+}
+
+const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+const sizeUnits = (["kilobyte", "megabyte", "gigabyte"] as const).map(
+  (unit) => new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1, style: "unit", unit }),
+);
+
+function fileSize(bytes: number): string {
+  const exponent = Math.min(Math.max(Math.floor(Math.log10(bytes) / 3), 1), 3);
+  return sizeUnits[exponent - 1]?.format(bytes / 1000 ** exponent) ?? "";
+}
+
+function OwnerPanel({ room }: { room: RoomInfo }) {
+  return (
+    <section aria-label="会议室设置" className="owner">
+      <h2>会议室设置</h2>
+      <label className="check">
+        <input checked={room.record} onChange={() => toggleRecord(room)} type="checkbox" />
+        自动录音
+      </label>
+      <p className="hint">修改从下一场会议开始生效。</p>
+      {ownerError.value && <p role="alert">{ownerError.value}</p>}
+      <h2>录音</h2>
+      {roomRecordings.value.length === 0 ? (
+        <p className="hint">还没有录音。</p>
+      ) : (
+        <ul className="recordings">
+          {roomRecordings.value.map((m) => (
+            <li key={m.id}>
+              <div className="meeting-head">
+                <span>{dateTime.format(new Date(m.start))}</span>
+                <button className="link" onClick={() => removeRecording(room, m)} type="button">
+                  删除
+                </button>
+              </div>
+              <ul>
+                {m.files.map((f) => (
+                  <li key={f.name}>
+                    <a download href={recordingURL(room.name, m.id, f.name)}>
+                      {f.person}
+                      {f.source === "screen-audio" ? " 的屏幕声音" : ""}
+                    </a>
+                    <span>{fileSize(f.size)}</span>
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -398,6 +510,12 @@ function Meeting({ current }: { current: Session }) {
       </section>
       {chatOpen.value && <Chat current={current} />}
       <footer className="bar">
+        {current.recording.value && (
+          <span className="rec-badge" title="这场会议的音频正在录制">
+            <span className="rec-dot" />
+            录音中
+          </span>
+        )}
         {current.error.value && <p role="alert">{current.error.value}</p>}
         {current.notice.value && <p role="status">{current.notice.value}</p>}
         <span>{count} 人</span>
