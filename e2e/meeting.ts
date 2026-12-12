@@ -118,6 +118,10 @@ function rtpStats(page: Page, type: string) {
       for (const e of (await pc.getStats()).values()) {
         if (e.type === want && e.kind === "video") {
           const {
+            framesDropped,
+            framesReceived,
+            nackCount,
+            packetsLost,
             framesDecoded,
             framesEncoded,
             keyFramesDecoded,
@@ -135,9 +139,13 @@ function rtpStats(page: Page, type: string) {
             active,
             frameWidth,
             framesDecoded,
+            framesDropped,
             framesEncoded,
+            framesReceived,
             keyFramesDecoded,
             keyFramesEncoded,
+            nackCount,
+            packetsLost,
             packetsReceived,
             packetsSent,
             pliCount,
@@ -158,6 +166,18 @@ async function newPage(browser: Browser, name: string): Promise<Page> {
     { name: "who", value: encodeURIComponent(name), url: `http://${issuerAddr}` },
   ]);
   const page = await context.newPage();
+  // Keeps each peer connection so the test can read its stats.
+  await page.addInitScript(() => {
+    const Original = RTCPeerConnection;
+    const connections: Array<RTCPeerConnection> = [];
+    Object.assign(window, { stoaConnections: connections });
+    window.RTCPeerConnection = class extends Original {
+      constructor(config?: RTCConfiguration) {
+        super(config);
+        connections.push(this);
+      }
+    };
+  });
   page.on("pageerror", (error) => process.stderr.write(`[${name}] page error: ${String(error)}\n`));
   return page;
 }
@@ -192,18 +212,6 @@ async function join(
   { camera = true, origin = base }: JoinOptions = {},
 ): Promise<Page> {
   const page = await newPage(browser, name);
-  // Keeps each peer connection so the test can read its stats.
-  await page.addInitScript(() => {
-    const Original = RTCPeerConnection;
-    const connections: Array<RTCPeerConnection> = [];
-    Object.assign(window, { stoaConnections: connections });
-    window.RTCPeerConnection = class extends Original {
-      constructor(config?: RTCConfiguration) {
-        super(config);
-        connections.push(this);
-      }
-    };
-  });
   if (!camera) {
     await page.addInitScript(() => {
       const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -483,6 +491,11 @@ try {
           };
         });
         process.stderr.write(`switcher local: ${JSON.stringify(local)}\n`);
+        await sleep(2000);
+        process.stderr.write(
+          `2 s later: viewer inbound ${JSON.stringify(await rtpStats(viewer, "inbound-rtp"))}\n` +
+            `switcher outbound ${JSON.stringify(await rtpStats(switcher, "outbound-rtp"))}\n`,
+        );
         throw error;
       }
     }
