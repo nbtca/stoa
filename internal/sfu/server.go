@@ -94,6 +94,12 @@ func newAPI(cfg Config, mux ice.UDPMux) (*webrtc.API, error) {
 	if err := webrtc.ConfigureRTCPReports(ir); err != nil {
 		return nil, fmt.Errorf("configure RTCP reports: %w", err)
 	}
+	// Transport-wide congestion control feedback lets a publishing browser estimate its
+	// uplink. Without it the browser falls back to a slow loss-based estimate and takes
+	// several seconds to start its high simulcast encoding.
+	if err := webrtc.ConfigureTWCCSender(m, ir); err != nil {
+		return nil, fmt.Errorf("configure TWCC: %w", err)
+	}
 
 	se := webrtc.SettingEngine{}
 	se.SetICEUDPMux(mux)

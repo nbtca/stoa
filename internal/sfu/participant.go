@@ -253,12 +253,6 @@ func (p *participant) handleAnswer(sdp string) {
 		return
 	}
 	p.negotiating = false
-	// A new subscriber cannot decode video until the next keyframe.
-	for t, sub := range p.subs {
-		if layer, waiting := sub.down.layer(); waiting {
-			t.requestKeyframe(layer)
-		}
-	}
 	if p.renegotiate {
 		p.renegotiate = false
 		p.offer()
@@ -352,7 +346,6 @@ func (p *participant) setLayer(owner, trackID string, layer int) {
 	for t, sub := range p.subs {
 		if t.owner.id == owner && t.id == trackID {
 			sub.down.setLayer(layer)
-			t.requestKeyframe(layer)
 			return
 		}
 	}

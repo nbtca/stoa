@@ -71,24 +71,26 @@ func (d *downTrack) setLayer(layer int) {
 	d.mu.Unlock()
 }
 
-// layer reports the layer this subscriber wants and whether it is still waiting for it.
-func (d *downTrack) layer() (target int, waiting bool) {
+// layer reports the layer this subscriber wants.
+func (d *downTrack) layer() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.rw.target, !d.rw.started || d.rw.src != d.rw.target
+	return d.rw.target
 }
 
 // write forwards one packet from simulcast layer src. hdr and payload belong to the caller
-// and are not modified; vp8 is nil for audio.
-func (d *downTrack) write(src int, hdr *rtp.Header, payload []byte, vp8 *vp8Descriptor, keyframe bool) error {
+// and are not modified; vp8 is nil for audio. waiting reports that this subscriber wants
+// layer src but has not received a keyframe from it yet.
+func (d *downTrack) write(src int, hdr *rtp.Header, payload []byte, vp8 *vp8Descriptor, keyframe bool) (waiting bool, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.stream == nil {
-		return errUnbound
+		return false, errUnbound
 	}
 	o, ok := d.rw.next(src, hdr.SequenceNumber, hdr.Timestamp, vp8, keyframe)
+	waiting = src == d.rw.target && (!d.rw.started || d.rw.src != src)
 	if !ok {
-		return nil
+		return waiting, nil
 	}
 	d.hdr = rtp.Header{
 		Version:        2,
@@ -103,6 +105,6 @@ func (d *downTrack) write(src int, hdr *rtp.Header, payload []byte, vp8 *vp8Desc
 		vp8.rewrite(d.payload[:n], o.pid, o.tl0)
 		payload = d.payload[:n]
 	}
-	_, err := d.stream.WriteRTP(&d.hdr, payload)
-	return err
+	_, err = d.stream.WriteRTP(&d.hdr, payload)
+	return waiting, err
 }

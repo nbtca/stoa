@@ -101,9 +101,17 @@ func (t *track) forward(layer int, remote *webrtc.TrackRemote) {
 		t.mu.RLock()
 		downs := t.downs
 		t.mu.RUnlock()
+		waiting := false
 		for _, d := range downs {
 			// A write fails only while the subscriber's connection is closing.
-			_ = d.write(layer, &pkt.Header, pkt.Payload, vp8, keyframe)
+			w, _ := d.write(layer, &pkt.Header, pkt.Payload, vp8, keyframe)
+			waiting = waiting || w
+		}
+		// Keep asking until every subscriber that wants this layer has its keyframe.
+		// Browsers ignore a request that comes right after a keyframe, and a subscriber
+		// still receiving another layer has no reason to ask on its own.
+		if waiting {
+			t.requestKeyframe(layer)
 		}
 	}
 }
@@ -140,8 +148,7 @@ func (t *track) readFeedback(d *downTrack, sender *webrtc.RTPSender) {
 		for _, pkt := range pkts {
 			switch pkt.(type) {
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-				layer, _ := d.layer()
-				t.requestKeyframe(layer)
+				t.requestKeyframe(d.layer())
 			}
 		}
 	}
