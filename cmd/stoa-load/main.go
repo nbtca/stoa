@@ -1,0 +1,530 @@
+// Command stoa-load measures what the SFU costs. With -serve it runs a bare SFU that
+// admits everyone, so its CPU and memory can be read from its own process. Otherwise it
+// joins -peers synthetic participants to one room: each publishes VP8 in two simulcast
+// encodings at the web client's bitrates plus Opus, and subscribes to everyone else at
+// -layer. It reports what the participants received.
+//
+// Run both sides on Linux. On macOS loopback, more than about ten participants at the
+// high layer lose packets and DTLS handshakes before they reach the SFU.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/pprof"
+	"os"
+	"os/signal"
+	"runtime"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
+
+	"github.com/m1ngsama/stoa/internal/sfu"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "stoa-load:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	serve := flag.Bool("serve", false, "run a bare SFU instead of participants")
+	httpAddr := flag.String("http", "127.0.0.1:18180", "signalling `address` to serve on, or to connect to")
+	icePort := flag.Int("ice-port", 17981, "media `port` of the SFU, with -serve")
+	peers := flag.Int("peers", 10, "`number` of participants")
+	layer := flag.String("layer", "low", "simulcast layer every participant receives: low or high")
+	duration := flag.Duration("duration", 30*time.Second, "how long to measure after everyone receives everyone")
+	flag.Parse()
+	if *serve {
+		return runServer(*httpAddr, *icePort)
+	}
+	want := 0
+	switch *layer {
+	case "low":
+	case "high":
+		want = 1
+	default:
+		return fmt.Errorf("-layer is %q, want low or high", *layer)
+	}
+	return runPeers("ws://"+*httpAddr+"/ws", *peers, want, *duration)
+}
+
+func runServer(addr string, icePort int) error {
+	srv, err := sfu.NewServer(sfu.Config{ICEPort: icePort})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = srv.Close() }()
+	mux := http.NewServeMux()
+	mux.Handle("GET /ws", srv)
+	// Profiles of the server under load, read with go tool pprof.
+	mux.HandleFunc("GET /debug/pprof/", pprof.Index)
+	mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("GET /debug/memstats", func(w http.ResponseWriter, _ *http.Request) {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		_, _ = fmt.Fprintf(w, "heap in use %d MB, heap idle %d MB, released %d MB, stacks %d MB, sys %d MB, goroutines %d\n",
+			m.HeapInuse>>20, m.HeapIdle>>20, m.HeapReleased>>20, m.StackInuse>>20, m.Sys>>20, runtime.NumGoroutine())
+	})
+	hs := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errc := make(chan error, 1)
+	go func() { errc <- hs.ListenAndServe() }()
+	slog.Info("bare SFU started", "http", addr, "pid", os.Getpid())
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+		return hs.Close()
+	}
+}
+
+// Rates match the web client's camera encodings and Opus at about 32 kbit/s.
+const (
+	fps         = 30
+	lowBitrate  = 150_000
+	highBitrate = 1_200_000
+	keyframeGap = 2 * time.Second
+	audioBytes  = 80
+	maxPayload  = 1100
+)
+
+type counters struct {
+	videoBytes, videoPackets, audioBytes, audioPackets atomic.Int64
+	tracks                                             atomic.Int64
+	// perTrack holds the video bytes received from each publisher, for the histogram.
+	mu       sync.Mutex
+	perTrack map[string]*atomic.Int64
+}
+
+func runPeers(url string, n, layer int, duration time.Duration) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stats := make([]*counters, n)
+	errc := make(chan error, n)
+	for i := range n {
+		stats[i] = &counters{perTrack: map[string]*atomic.Int64{}}
+		go func() { errc <- participant(ctx, url, fmt.Sprintf("load-%d", i), layer, stats[i]) }()
+	}
+
+	// Each participant receives a video and an audio track from every other one.
+	want := int64(2 * (n - 1))
+	deadline := time.After(60 * time.Second)
+	for ready := false; !ready; {
+		select {
+		case err := <-errc:
+			return err
+		case <-deadline:
+			return fmt.Errorf("not every participant received %d tracks within 60 s", want)
+		case <-time.After(200 * time.Millisecond):
+		}
+		ready = true
+		for _, s := range stats {
+			ready = ready && s.tracks.Load() >= want
+		}
+	}
+	// Let layer switches and keyframes settle before measuring.
+	time.Sleep(3 * time.Second)
+	sent0, lost0 := sentPackets.Load(), lostPackets.Load()
+	start := snapshot(stats)
+	trackStart := map[string]int64{}
+	stats[0].mu.Lock()
+	for id, v := range stats[0].perTrack {
+		trackStart[id] = v.Load()
+	}
+	stats[0].mu.Unlock()
+	began := time.Now()
+	fmt.Fprintf(os.Stderr, "all %d participants receive everyone; measuring for %s\n", n, duration)
+	select {
+	case err := <-errc:
+		return err
+	case <-time.After(duration):
+	}
+	end := snapshot(stats)
+	sent, lost := sentPackets.Load()-sent0, lostPackets.Load()-lost0
+	secs := time.Since(began).Seconds()
+	var rates []int
+	stats[0].mu.Lock()
+	for id, v := range stats[0].perTrack {
+		rates = append(rates, int(float64(v.Load()-trackStart[id])*8/secs/1000))
+	}
+	stats[0].mu.Unlock()
+	slices.Sort(rates)
+	fmt.Printf("video kbit/s that load-0 receives from each publisher: %v\n", rates)
+
+	var total [4]int64
+	for i := range n {
+		for k := range total {
+			total[k] += end[i][k] - start[i][k]
+		}
+	}
+	perPeer := func(v int64) float64 { return float64(v) / secs / float64(n) }
+	fmt.Printf("peers %d, layer %s, %.0f s\n", n, []string{"low", "high"}[layer], secs)
+	fmt.Printf("received per participant: video %.0f kbit/s (%.0f packets/s), audio %.0f kbit/s (%.0f packets/s)\n",
+		perPeer(total[0])*8/1000, perPeer(total[1]), perPeer(total[2])*8/1000, perPeer(total[3]))
+	packets := float64(total[1]+total[3]) / secs
+	bytes := float64(total[0]+total[2]) / secs
+	// SRTP adds a 10-byte tag, and UDP and IPv4 headers 28 bytes, to each RTP packet.
+	fmt.Printf("publishers wrote %.0f video packets/s; subscribers missed %.0f/s\n", float64(sent)/secs, float64(lost)/secs)
+	fmt.Printf("server egress: %.1f Mbit/s of RTP, about %.1f Mbit/s on the wire, %.0f packets/s\n",
+		bytes*8/1e6, (bytes+packets*38)*8/1e6, packets)
+	return nil
+}
+
+func snapshot(stats []*counters) [][4]int64 {
+	out := make([][4]int64, len(stats))
+	for i, s := range stats {
+		out[i] = [4]int64{s.videoBytes.Load(), s.videoPackets.Load(), s.audioBytes.Load(), s.audioPackets.Load()}
+	}
+	return out
+}
+
+// publisherAPI writes the mid and rid header extensions, without which the SFU cannot
+// tell the simulcast encodings apart.
+var publisherAPI = func() *webrtc.API {
+	m := &webrtc.MediaEngine{}
+	if err := m.RegisterDefaultCodecs(); err != nil {
+		panic(err)
+	}
+	if err := webrtc.ConfigureSimulcastExtensionHeaders(m); err != nil {
+		panic(err)
+	}
+	return webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithSettingEngine(udp4Only()))
+}()
+
+// subscriberAPI matches publisherAPI without the simulcast extensions.
+var subscriberAPI = func() *webrtc.API {
+	m := &webrtc.MediaEngine{}
+	if err := m.RegisterDefaultCodecs(); err != nil {
+		panic(err)
+	}
+	return webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithSettingEngine(udp4Only()))
+}()
+
+// udp4Only keeps each participant to a few host candidates, so hundreds of connections
+// do not all probe every IPv6 and TCP address of the machine.
+func udp4Only() webrtc.SettingEngine {
+	se := webrtc.SettingEngine{}
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	return se
+}
+
+// participant joins the room "load", publishes, and receives every track at layer until
+// ctx ends.
+func participant(ctx context.Context, url, name string, layer int, c *counters) error {
+	ws, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		return fmt.Errorf("%s: dial: %w", name, err)
+	}
+	defer func() { _ = ws.CloseNow() }()
+	ws.SetReadLimit(1 << 20)
+	var wmu sync.Mutex
+	send := func(m sfu.Message) error {
+		data, err := json.Marshal(m)
+		if err != nil {
+			return err
+		}
+		wmu.Lock()
+		defer wmu.Unlock()
+		return ws.Write(ctx, websocket.MessageText, data)
+	}
+	if err := send(sfu.Message{Type: "join", Room: "load", Name: name}); err != nil {
+		return err
+	}
+
+	pub, err := publisherAPI.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = pub.Close() }()
+	sub, err := subscriberAPI.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sub.Close() }()
+
+	video := map[string]*webrtc.TrackLocalStaticRTP{}
+	for _, rid := range []string{"l", "h"} {
+		t, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
+			"camera", name, webrtc.WithRTPStreamID(rid))
+		if err != nil {
+			return err
+		}
+		video[rid] = t
+	}
+	sender, err := pub.AddTrack(video["l"])
+	if err != nil {
+		return err
+	}
+	if err := sender.AddEncoding(video["h"]); err != nil {
+		return err
+	}
+	audio, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "mic", name)
+	if err != nil {
+		return err
+	}
+	if _, err := pub.AddTrack(audio); err != nil {
+		return err
+	}
+	// Drain RTCP so the senders' buffers do not fill.
+	for _, s := range pub.GetSenders() {
+		go func() {
+			for {
+				if _, _, err := s.ReadRTCP(); err != nil {
+					return
+				}
+			}
+		}()
+	}
+
+	sub.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		c.tracks.Add(1)
+		isVideo := remote.Kind() == webrtc.RTPCodecTypeVideo
+		if isVideo && layer != 0 {
+			l := layer
+			_ = send(sfu.Message{Type: "layer", ID: remote.StreamID(), Track: remote.ID(), Layer: &l})
+		}
+		perTrack := &atomic.Int64{}
+		if isVideo {
+			c.mu.Lock()
+			c.perTrack[remote.StreamID()] = perTrack
+			c.mu.Unlock()
+		}
+		buf := make([]byte, 1500)
+		var pkt rtp.Packet
+		var last uint16
+		seen := false
+		for {
+			n, _, err := remote.Read(buf)
+			if err != nil {
+				return
+			}
+			if isVideo && pkt.Unmarshal(buf[:n]) == nil {
+				if seen {
+					switch gap := int16(pkt.SequenceNumber - last - 1); {
+					case gap > 0:
+						lostPackets.Add(int64(gap))
+					case gap < -1:
+						// A late packet fills a gap counted earlier.
+						lostPackets.Add(-1)
+					}
+				}
+				if !seen || int16(pkt.SequenceNumber-last) > 0 {
+					last, seen = pkt.SequenceNumber, true
+				}
+			}
+			if isVideo {
+				perTrack.Add(int64(n))
+				c.videoBytes.Add(int64(n))
+				c.videoPackets.Add(1)
+			} else {
+				c.audioBytes.Add(int64(n))
+				c.audioPackets.Add(1)
+			}
+		}
+	})
+
+	connected := make(chan struct{})
+	var once sync.Once
+	pub.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
+		if st == webrtc.PeerConnectionStateConnected {
+			once.Do(func() { close(connected) })
+		}
+	})
+	errc := make(chan error, 1)
+	go func() { errc <- signalling(ctx, ws, pub, sub, send) }()
+	offer, err := pub.CreateOffer(nil)
+	if err != nil {
+		return err
+	}
+	gathered := webrtc.GatheringCompletePromise(pub)
+	if err := pub.SetLocalDescription(offer); err != nil {
+		return err
+	}
+	<-gathered
+	if err := send(sfu.Message{Type: "offer", Target: "pub", SDP: pub.LocalDescription().SDP}); err != nil {
+		return err
+	}
+	select {
+	case <-connected:
+	case err := <-errc:
+		return fmt.Errorf("%s: %w", name, err)
+	case <-time.After(20 * time.Second):
+		return fmt.Errorf("%s: publisher did not connect within 20 s", name)
+	}
+	mid, rid, err := extensionIDs(sender)
+	if err != nil {
+		return err
+	}
+	transceiverMid := ""
+	for _, t := range pub.GetTransceivers() {
+		if t.Sender() == sender {
+			transceiverMid = t.Mid()
+		}
+	}
+	go sendVideo(ctx, video["l"], lowBitrate, simulcastIDs{mid, rid, transceiverMid, "l"})
+	go sendVideo(ctx, video["h"], highBitrate, simulcastIDs{mid, rid, transceiverMid, "h"})
+	go sendAudio(ctx, audio)
+	select {
+	case err := <-errc:
+		return fmt.Errorf("%s: %w", name, err)
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+// signalling applies the server's answers and subscriber offers until the connection ends.
+func signalling(ctx context.Context, ws *websocket.Conn, pub, sub *webrtc.PeerConnection, send func(sfu.Message) error) error {
+	for {
+		_, data, err := ws.Read(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		var m sfu.Message
+		if err := json.Unmarshal(data, &m); err != nil {
+			return err
+		}
+		switch m.Type {
+		case "answer":
+			if err := pub.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: m.SDP}); err != nil {
+				return err
+			}
+		case "offer":
+			if err := sub.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: m.SDP}); err != nil {
+				return err
+			}
+			answer, err := sub.CreateAnswer(nil)
+			if err != nil {
+				return err
+			}
+			gathered := webrtc.GatheringCompletePromise(sub)
+			if err := sub.SetLocalDescription(answer); err != nil {
+				return err
+			}
+			<-gathered
+			if err := send(sfu.Message{Type: "answer", Target: "sub", SDP: sub.LocalDescription().SDP}); err != nil {
+				return err
+			}
+		case "error":
+			return errors.New(m.Error)
+		}
+	}
+}
+
+// lostPackets counts video packets missing from the sequence numbers subscribers saw.
+var lostPackets atomic.Int64
+
+// sentPackets counts video packets the publishers wrote, for comparing with what arrives.
+var sentPackets atomic.Int64
+
+// simulcastIDs are the header extension IDs and values that tell the SFU which media
+// section and encoding a packet belongs to. Browsers write them; pion does not.
+type simulcastIDs struct {
+	midID, ridID uint8
+	mid, rid     string
+}
+
+func extensionIDs(sender *webrtc.RTPSender) (mid, rid uint8, err error) {
+	for _, e := range sender.GetParameters().HeaderExtensions {
+		switch e.URI {
+		case "urn:ietf:params:rtp-hdrext:sdes:mid":
+			mid = uint8(e.ID) //nolint:gosec // IDs are 1 to 14.
+		case "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id":
+			rid = uint8(e.ID) //nolint:gosec // IDs are 1 to 14.
+		}
+	}
+	if mid == 0 || rid == 0 {
+		return 0, 0, errors.New("the publisher negotiated no mid or rid header extension")
+	}
+	return mid, rid, nil
+}
+
+// sendVideo writes VP8 packets carrying bitrate bits per second at fps frames per second.
+// Their payload is filler behind a valid payload descriptor, which is all the SFU reads.
+func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, bitrate int, ids simulcastIDs) {
+	frameBytes := bitrate / 8 / fps
+	tick := time.NewTicker(time.Second / fps)
+	defer tick.Stop()
+	pkt := &rtp.Packet{Header: rtp.Header{Version: 2}}
+	var pid uint16
+	lastKey := time.Time{}
+	payload := make([]byte, maxPayload)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tick.C:
+			key := now.Sub(lastKey) >= keyframeGap
+			if key {
+				lastKey = now
+			}
+			size := frameBytes
+			if key {
+				size *= 4
+			}
+			for first := true; size > 0; first = false {
+				n := min(size, maxPayload-4)
+				size -= n
+				// X and S bits with partition 0; I bit with a 15-bit PictureID.
+				payload[0] = 0x80
+				if first {
+					payload[0] |= 0x10
+				}
+				payload[1] = 0x80
+				payload[2] = 0x80 | byte(pid>>8)
+				payload[3] = byte(pid)
+				// The first payload byte of a frame has P = 0 on keyframes.
+				payload[4] = 0x01
+				if key {
+					payload[4] = 0x00
+				}
+				pkt.Marker = size == 0
+				pkt.Payload = payload[:4+n]
+				pkt.Extensions = nil
+				_ = pkt.SetExtension(ids.midID, []byte(ids.mid))
+				_ = pkt.SetExtension(ids.ridID, []byte(ids.rid))
+				if err := track.WriteRTP(pkt); err == nil {
+					sentPackets.Add(1)
+				}
+				pkt.SequenceNumber++
+			}
+			pkt.Timestamp += 90000 / fps
+			pid = (pid + 1) & 0x7fff
+		}
+	}
+}
+
+func sendAudio(ctx context.Context, track *webrtc.TrackLocalStaticRTP) {
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	payload := make([]byte, audioBytes)
+	payload[0] = 0xfc // Opus CELT fullband 20 ms, one frame
+	pkt := &rtp.Packet{Header: rtp.Header{Version: 2}, Payload: payload}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			_ = track.WriteRTP(pkt)
+			pkt.SequenceNumber++
+			pkt.Timestamp += 960
+		}
+	}
+}
