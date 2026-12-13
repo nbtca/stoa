@@ -110,8 +110,11 @@ function screenWidths(page: Page): Promise<Array<number>> {
   );
 }
 
-async function newPage(browser: Browser, name: string): Promise<Page> {
-  const context = await browser.newContext({ permissions: ["camera", "microphone"] });
+async function newPage(browser: Browser, name: string, scale = 1): Promise<Page> {
+  const context = await browser.newContext({
+    deviceScaleFactor: scale,
+    permissions: ["camera", "microphone"],
+  });
   await context.addCookies([
     { name: "who", value: encodeURIComponent(name), url: `http://${issuerAddr}` },
   ]);
@@ -148,7 +151,7 @@ async function createAndJoin(browser: Browser, name: string): Promise<Page> {
   return page;
 }
 
-type JoinOptions = { camera?: boolean; origin?: string };
+type JoinOptions = { camera?: boolean; origin?: string; scale?: number };
 
 declare global {
   interface Window {
@@ -159,9 +162,25 @@ declare global {
 async function join(
   browser: Browser,
   name: string,
-  { camera = true, origin = base }: JoinOptions = {},
+  { camera = true, origin = base, scale = 1 }: JoinOptions = {},
 ): Promise<Page> {
-  const page = await newPage(browser, name);
+  const page = await newPage(browser, name, scale);
+  if (scale !== 1) {
+    // Headless Chromium reports devicePixelContentBoxSize in CSS pixels even with an
+    // emulated deviceScaleFactor, so scale it the way a real high-density screen does.
+    await page.addInitScript(() => {
+      const css = Object.getOwnPropertyDescriptor(ResizeObserverEntry.prototype, "contentBoxSize");
+      Object.defineProperty(ResizeObserverEntry.prototype, "devicePixelContentBoxSize", {
+        get(this: ResizeObserverEntry) {
+          const boxes: ReadonlyArray<ResizeObserverSize> = css?.get?.call(this) ?? [];
+          return boxes.map((box) => ({
+            blockSize: box.blockSize * devicePixelRatio,
+            inlineSize: box.inlineSize * devicePixelRatio,
+          }));
+        },
+      });
+    });
+  }
   if (!camera) {
     await page.addInitScript(() => {
       const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -196,7 +215,8 @@ try {
   browser = await chromium.launch({ args: browserArgs });
   const pages: Array<Page> = [await createAndJoin(browser, "peer-0")];
   for (let i = 1; i < peers; i++) {
-    pages.push(await join(browser, `peer-${i}`));
+    // The last peer views on a 2x screen, where tile sizes in CSS and device pixels differ.
+    pages.push(await join(browser, `peer-${i}`, { scale: i === peers - 1 ? 2 : 1 }));
   }
 
   for (const page of pages) {
@@ -259,8 +279,10 @@ try {
   }
 
   // Chromium's fake camera is 640x480 and the client sends it at full size and at a quarter.
-  // Tiles narrower than 480 device pixels must receive the quarter-size layer, and a wider
-  // tile must switch to full size.
+  // A wide tile must receive full size. Then, on the viewer's 2x screen, tiles narrower
+  // than 480 CSS pixels must switch to the quarter-size layer even though they are wider
+  // than 480 device pixels. Widening first makes sure the high layer is being sent, so the
+  // server cannot fall back to the low layer on its own.
   const viewer = pages.at(-1);
   if (viewer) {
     const widths = () =>
@@ -269,15 +291,21 @@ try {
           .slice(1)
           .map((v) => v.videoWidth),
       );
-    await viewer.setViewportSize({ width: 800, height: 600 });
-    await waitFor("small tiles to receive the low layer", async () =>
-      (await widths()).every((w) => w === 160),
-    );
     await viewer.setViewportSize({ width: 2400, height: 1600 });
     await waitFor("wide tiles to receive the high layer", async () =>
       (await widths()).every((w) => w === 640),
     );
-    process.stderr.write(`ok: tiles switched from 160 to 640 pixels wide\n`);
+    await viewer.setViewportSize({ width: 800, height: 600 });
+    const cssWidths = await viewer.evaluate(() =>
+      [...document.querySelectorAll(".tile video")].slice(1).map((v) => v.clientWidth),
+    );
+    if (!cssWidths.every((w) => w > 240 && w <= 480)) {
+      throw new Error(`small tiles are ${cssWidths.join(", ")} CSS pixels wide, want 241 to 480`);
+    }
+    await waitFor("small tiles to receive the low layer", async () =>
+      (await widths()).every((w) => w === 160),
+    );
+    process.stderr.write(`ok: tiles switched from 640 to 160 pixels wide on a 2x screen\n`);
   }
 
   const [sender, ...receivers] = pages;

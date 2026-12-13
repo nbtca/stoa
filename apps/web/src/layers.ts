@@ -3,7 +3,11 @@
 
 export type Layer = 0 | 1;
 
-/** Device pixels of width above which a tile asks for the high layer. */
+/**
+ * CSS pixels of width above which a tile asks for the high layer. Counting device pixels
+ * instead would send every small tile on a 2x screen the high layer, at eight times the
+ * bitrate of the low one.
+ */
 const highLayerWidth = 480;
 const debounceMs = 100;
 
@@ -18,14 +22,11 @@ const watches = new Map<Element, Watch>();
 const observer = new ResizeObserver((entries) => {
   for (const entry of entries) {
     const watch = watches.get(entry.target);
-    const box = entry.devicePixelContentBoxSize?.[0] ?? entry.contentBoxSize[0];
+    const box = entry.contentBoxSize[0];
     if (!watch || !box) {
       continue;
     }
-    const width = entry.devicePixelContentBoxSize
-      ? box.inlineSize
-      : box.inlineSize * devicePixelRatio;
-    const layer: Layer = width > highLayerWidth ? 1 : 0;
+    const layer: Layer = box.inlineSize > highLayerWidth ? 1 : 0;
     clearTimeout(watch.timer);
     watch.timer = setTimeout(() => {
       if (watch.layer !== layer) {
