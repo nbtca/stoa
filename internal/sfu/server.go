@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -151,6 +152,8 @@ func (s *Server) ICETCPAddr() net.Addr { return s.tcp.Addr() }
 // Close stops media transport. Open peer connections fail afterwards.
 func (s *Server) Close() error { return errors.Join(s.udpMux.Close(), s.tcpMux.Close()) }
 
+const nackHistory = 512
+
 func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
 	codecs := []struct {
@@ -180,7 +183,11 @@ func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrt
 	}
 
 	ir := &interceptor.Registry{}
-	if err := webrtc.ConfigureNack(m, ir); err != nil {
+	// Each outgoing video stream keeps this many packets for retransmission, in 1460-byte
+	// buffers whatever the packet size. 512 packets hold about 3.5 s of the 1.2 Mbit/s camera
+	// layer, far longer than a retransmission stays useful; the default of 1024 doubles
+	// memory.
+	if err := webrtc.ConfigureNackWithOptions(m, ir, nil, nack.ResponderSize(nackHistory)); err != nil {
 		return nil, fmt.Errorf("configure NACK: %w", err)
 	}
 	if err := webrtc.ConfigureRTCPReports(ir); err != nil {
