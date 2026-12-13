@@ -103,6 +103,28 @@ async function stats(page: Page): Promise<Stats> {
   });
 }
 
+// Audio RTP packets a page has published.
+function audioPacketsSent(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    let packets = 0;
+    for (const pc of window.stoaConnections ?? []) {
+      for (const report of (await pc.getStats()).values()) {
+        if (report.type === "outbound-rtp" && report.kind === "audio") {
+          packets += report.packetsSent;
+        }
+      }
+    }
+    return packets;
+  });
+}
+
+// Audio RTP packets per second that a page publishes, measured over 2 s.
+async function audioPacketRate(page: Page): Promise<number> {
+  const before = await audioPacketsSent(page);
+  await sleep(2000);
+  return ((await audioPacketsSent(page)) - before) / 2;
+}
+
 // Decoded widths of the shared-screen tiles on a page.
 function screenWidths(page: Page): Promise<Array<number>> {
   return page.evaluate(() =>
@@ -257,6 +279,13 @@ try {
       );
       return dark.every(Boolean);
     });
+    // A disabled track sends silence. Without Opus DTX that is still 50 packets a second.
+    const rate = await audioPacketRate(muted);
+    if (rate > 15) {
+      throw new Error(
+        `a muted microphone sent ${rate.toFixed(1)} audio packets/s, want at most 15`,
+      );
+    }
     await muted.getByRole("button", { name: "开麦克风" }).click();
   }
   process.stderr.write("ok: tiles light up while their audio plays, and not when muted\n");

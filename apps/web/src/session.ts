@@ -48,6 +48,17 @@ const cameraEncodings: Array<RTCRtpEncodingParameters> = [
   { rid: "h", maxBitrate: 1_200_000 },
 ];
 
+// Chrome sends Opus with discontinuous transmission, about one packet per 400 ms of silence
+// instead of 50 a second, only when the answer asks for it. pion copies the offer's
+// parameters into its answer, so the server cannot ask.
+function withDTX(sdp: string): string {
+  const opus = /^a=rtpmap:(\d+) opus\/48000/im.exec(sdp)?.[1];
+  if (!opus) {
+    return sdp;
+  }
+  return sdp.replaceAll(new RegExp(`^(a=fmtp:${opus} (?!.*usedtx).*?)\r?$`, "gm"), "$1;usedtx=1");
+}
+
 type ServerMessage =
   | {
       type: "joined";
@@ -489,7 +500,7 @@ export class Session {
         break;
       }
       case "answer":
-        await this.#pub.setRemoteDescription({ type: "answer", sdp: message.sdp });
+        await this.#pub.setRemoteDescription({ type: "answer", sdp: withDTX(message.sdp) });
         this.#offering = false;
         if (this.#reoffer) {
           this.#reoffer = false;
