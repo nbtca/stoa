@@ -18,7 +18,8 @@ export default defineConfig({
     cache: true,
     tasks: {
       "build:server": {
-        command: "go build -trimpath -ldflags=-s -o bin/stoa ./cmd/stoa",
+        command:
+          'go build -trimpath -ldflags="-s -X main.version=$(git describe --always --dirty)" -o bin/stoa ./cmd/stoa',
         cache: false,
       },
       e2e: {
