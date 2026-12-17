@@ -4,6 +4,9 @@
 // encodings at the web client's bitrates plus Opus, and subscribes to everyone else at
 // -layer. It reports what the participants received.
 //
+// With -galene the participants speak Galene's protocol instead, to a group named load
+// that lets anyone present with the password load. Run Galene with -insecure.
+//
 // Run both sides on Linux. On macOS loopback, more than about ten participants at the
 // high layer lose packets and DTLS handshakes before they reach the SFU.
 package main
@@ -48,6 +51,7 @@ func run() error {
 	layer := flag.String("layer", "low", "simulcast layer every participant receives: low or high")
 	visible := flag.Int("visible", 0, "`number` of other participants' video each one receives, as on a grid page; 0 for all")
 	duration := flag.Duration("duration", 30*time.Second, "how long to measure after everyone receives everyone")
+	galene := flag.Bool("galene", false, "speak Galene's protocol instead of Stoa's")
 	flag.Parse()
 	if *serve {
 		return runServer(*httpAddr, *icePort)
@@ -63,6 +67,11 @@ func run() error {
 	url := "ws://" + *httpAddr + "/ws"
 	join := func(ctx context.Context, name string, c *counters) error {
 		return participant(ctx, url, name, want, *visible, c)
+	}
+	if *galene {
+		join = func(ctx context.Context, name string, c *counters) error {
+			return galeneParticipant(ctx, url, name, want, *visible, c)
+		}
 	}
 	return runPeers(join, *peers, want, *duration)
 }
@@ -293,6 +302,7 @@ type publication struct {
 	video     map[string]*webrtc.TrackLocalStaticRTP
 	audio     *webrtc.TrackLocalStaticRTP
 	connected chan struct{}
+	rids      []string
 }
 
 // publish adds the camera with its encodings in the order of rids, and the microphone.
@@ -306,7 +316,7 @@ func publish(name string, rids ...string) (p *publication, err error) {
 			_ = pc.Close()
 		}
 	}()
-	p = &publication{pc: pc, video: map[string]*webrtc.TrackLocalStaticRTP{}, connected: make(chan struct{})}
+	p = &publication{pc: pc, video: map[string]*webrtc.TrackLocalStaticRTP{}, connected: make(chan struct{}), rids: rids}
 	for i, rid := range rids {
 		t, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
 			"camera", name, webrtc.WithRTPStreamID(rid))
@@ -381,9 +391,23 @@ func (p *publication) run(ctx context.Context, name string, errc <-chan error) e
 			transceiverMid = t.Mid()
 		}
 	}
-	go sendVideo(ctx, p.video["l"], lowBitrate, simulcastIDs{mid, rid, transceiverMid, "l"})
-	go sendVideo(ctx, p.video["h"], highBitrate, simulcastIDs{mid, rid, transceiverMid, "h"})
 	go sendAudio(ctx, p.audio)
+	// Galene orders simulcast tracks by the arrival of their first packets, so the
+	// encodings start half a second apart, in the order of rids.
+	for i, r := range p.rids {
+		if i > 0 {
+			select {
+			case <-time.After(500 * time.Millisecond):
+			case <-ctx.Done():
+				return nil
+			}
+		}
+		bitrate := lowBitrate
+		if r == "h" {
+			bitrate = highBitrate
+		}
+		go sendVideo(ctx, p.video[r], bitrate, simulcastIDs{mid, rid, transceiverMid, r})
+	}
 	select {
 	case err := <-errc:
 		return fmt.Errorf("%s: %w", name, err)
@@ -579,4 +603,213 @@ func sendAudio(ctx context.Context, track *webrtc.TrackLocalStaticRTP) {
 			pkt.Timestamp += 960
 		}
 	}
+}
+
+// galeneMessage holds the fields of Galene's protocol, version 2, that the load uses.
+type galeneMessage struct {
+	Type      string                   `json:"type"`
+	Version   []string                 `json:"version,omitempty"`
+	Kind      string                   `json:"kind,omitempty"`
+	Error     string                   `json:"error,omitempty"`
+	Id        string                   `json:"id,omitempty"`
+	Group     string                   `json:"group,omitempty"`
+	Username  *string                  `json:"username,omitempty"`
+	Password  string                   `json:"password,omitempty"`
+	Label     string                   `json:"label,omitempty"`
+	SDP       string                   `json:"sdp,omitempty"`
+	Candidate *webrtc.ICECandidateInit `json:"candidate,omitempty"`
+	Request   any                      `json:"request,omitempty"`
+	Value     any                      `json:"value,omitempty"`
+}
+
+// galeneParticipant is participant speaking Galene's protocol.
+func galeneParticipant(ctx context.Context, url, name string, layer, visible int, c *counters) error {
+	ws, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		return fmt.Errorf("%s: dial: %w", name, err)
+	}
+	defer func() { _ = ws.CloseNow() }()
+	ws.SetReadLimit(1 << 20)
+	var wmu sync.Mutex
+	send := func(m galeneMessage) error {
+		data, err := json.Marshal(m)
+		if err != nil {
+			return err
+		}
+		wmu.Lock()
+		defer wmu.Unlock()
+		return ws.Write(ctx, websocket.MessageText, data)
+	}
+	// Galene forwards the first simulcast track for "video" and the last for "video-low".
+	video := "video-low"
+	if layer == 1 {
+		video = "video"
+	}
+	for _, m := range []galeneMessage{
+		{Type: "handshake", Version: []string{"2"}, Id: name},
+		{Type: "join", Kind: "join", Group: "load", Username: &name, Password: "load"},
+		{Type: "request", Request: map[string][]string{"": {"audio", video}}},
+	} {
+		if err := send(m); err != nil {
+			return err
+		}
+	}
+	// Galene's own client lists the high encoding first.
+	p, err := publish(name, "h", "l")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = p.pc.Close() }()
+	s := &galeneSession{
+		ws: ws, send: send, counters: c, visible: visible,
+		upID: name, up: p.pc,
+		down:    map[string]*webrtc.PeerConnection{},
+		pending: map[string][]webrtc.ICECandidateInit{},
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- s.signalling(ctx) }()
+	sdp, err := p.offer()
+	if err != nil {
+		return err
+	}
+	if err := send(galeneMessage{Type: "offer", Id: name, Label: "camera", SDP: sdp}); err != nil {
+		return err
+	}
+	return p.run(ctx, name, errc)
+}
+
+// galeneSession is the signalling state of one Galene client. Galene gives each
+// subscription its own peer connection and trickles candidates, which can arrive before
+// the description they belong to. Only the signalling goroutine touches down and pending.
+type galeneSession struct {
+	ws       *websocket.Conn
+	send     func(galeneMessage) error
+	counters *counters
+	visible  int
+	upID     string
+	up       *webrtc.PeerConnection
+	down     map[string]*webrtc.PeerConnection
+	pending  map[string][]webrtc.ICECandidateInit
+}
+
+func (s *galeneSession) signalling(ctx context.Context) error {
+	defer func() {
+		for _, pc := range s.down {
+			_ = pc.Close()
+		}
+	}()
+	for {
+		_, data, err := s.ws.Read(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		var m galeneMessage
+		if err := json.Unmarshal(data, &m); err != nil {
+			return err
+		}
+		if err := s.handle(m); err != nil {
+			return err
+		}
+	}
+}
+
+func (s *galeneSession) handle(m galeneMessage) error {
+	switch m.Type {
+	case "joined":
+		if m.Kind == "fail" || m.Kind == "redirect" {
+			return fmt.Errorf("join %s: %s %v", m.Kind, m.Error, m.Value)
+		}
+	case "usermessage":
+		switch m.Kind {
+		case "error":
+			return fmt.Errorf("galene: %v", m.Value)
+		case "warning":
+			slog.Warn("galene", "message", m.Value)
+		}
+	case "ping":
+		return s.send(galeneMessage{Type: "pong"})
+	case "answer":
+		if m.Id != s.upID {
+			return fmt.Errorf("answer for unknown connection %q", m.Id)
+		}
+		if err := s.up.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: m.SDP}); err != nil {
+			return err
+		}
+		return s.flush(m.Id, s.up)
+	case "offer":
+		return s.subscribe(m.Id, m.SDP)
+	case "ice":
+		pc := s.down[m.Id]
+		if m.Id == s.upID {
+			pc = s.up
+		}
+		if pc == nil || m.Candidate == nil {
+			return fmt.Errorf("bad candidate for connection %q", m.Id)
+		}
+		if pc.RemoteDescription() == nil {
+			s.pending[m.Id] = append(s.pending[m.Id], *m.Candidate)
+			return nil
+		}
+		return pc.AddICECandidate(*m.Candidate)
+	case "close":
+		pc := s.down[m.Id]
+		if pc == nil {
+			// Galene also closes connections it never offered, such as one to a
+			// publisher without tracks yet, and its own client ignores those.
+			return nil
+		}
+		delete(s.down, m.Id)
+		return pc.Close()
+	case "abort", "renegotiate":
+		return fmt.Errorf("galene sent %s for connection %q", m.Type, m.Id)
+	}
+	return nil
+}
+
+// subscribe answers Galene's offer of another participant's tracks.
+func (s *galeneSession) subscribe(id, sdp string) error {
+	pc := s.down[id]
+	if pc == nil {
+		var err error
+		if pc, err = subscriberAPI.NewPeerConnection(webrtc.Configuration{}); err != nil {
+			return err
+		}
+		s.down[id] = pc
+		pc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+			s.counters.receive(remote, s.visible, func(hidden bool) {
+				if hidden {
+					_ = s.send(galeneMessage{Type: "requestStream", Id: id, Request: []string{"audio"}})
+				}
+			})
+		})
+	}
+	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: sdp}); err != nil {
+		return err
+	}
+	if err := s.flush(id, pc); err != nil {
+		return err
+	}
+	answer, err := pc.CreateAnswer(nil)
+	if err != nil {
+		return err
+	}
+	gathered := webrtc.GatheringCompletePromise(pc)
+	if err := pc.SetLocalDescription(answer); err != nil {
+		return err
+	}
+	<-gathered
+	return s.send(galeneMessage{Type: "answer", Id: id, SDP: pc.LocalDescription().SDP})
+}
+
+func (s *galeneSession) flush(id string, pc *webrtc.PeerConnection) error {
+	for _, c := range s.pending[id] {
+		if err := pc.AddICECandidate(c); err != nil {
+			return err
+		}
+	}
+	delete(s.pending, id)
+	return nil
 }
