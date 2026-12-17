@@ -2,6 +2,7 @@ package sfu
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"github.com/pion/rtcp"
@@ -141,5 +142,50 @@ func TestDownTrackResendsLostPacket(t *testing.T) {
 	d.resend([]rtcp.NackPair{{PacketID: sink.pkts[1].hdr.SequenceNumber}})
 	if len(sink.pkts) != 5 {
 		t.Errorf("resent a packet older than the buffer holds")
+	}
+}
+
+// A paused subscriber gets no video. On resuming it waits for a keyframe, and the
+// numbering continues right after the last packet sent, so it asks for nothing resent.
+func TestDownTrackPausesAndResumesAtKeyframe(t *testing.T) {
+	sink := &packetSink{}
+	d := newDownTrack("v", "s", vp8Codec, layerLow, nil, nil)
+	d.stream = sink
+	onlyLow := [numLayers]bool{true, false}
+	key, payload := vp8Key(1)
+	delta := &vp8Descriptor{pidAt: -1, tl0At: -1}
+	write := func(seq uint16, keyframe bool) bool {
+		vp8, p := delta, payload[:1]
+		if keyframe {
+			vp8, p = key, payload
+		}
+		waiting, err := d.write(layerLow, &rtp.Header{SequenceNumber: seq, Timestamp: uint32(seq) * 3000}, p, vp8, keyframe, onlyLow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	}
+	write(10, true)
+	write(11, false)
+
+	d.setLayer(layerPaused)
+	if d.layer() != layerPaused {
+		t.Fatalf("layer() = %d while paused, want %d", d.layer(), layerPaused)
+	}
+	for seq := uint16(12); seq < 40; seq++ {
+		write(seq, seq == 20)
+	}
+	if len(sink.seqs) != 2 {
+		t.Fatalf("sent %v while paused, want only the 2 packets before", sink.seqs)
+	}
+
+	d.setLayer(layerLow)
+	if !write(40, false) {
+		t.Error("a resumed subscriber is not waiting for a keyframe")
+	}
+	write(41, true)
+	write(42, false)
+	if want := []uint16{10, 11, 12, 13}; !slices.Equal(sink.seqs, want) {
+		t.Errorf("sent %v, want %v: resuming must continue the numbering", sink.seqs, want)
 	}
 }

@@ -19,7 +19,8 @@ type Message struct {
 	// Sources maps the track IDs in a publisher offer to what they capture. A track
 	// missing from it is taken as the camera or microphone, by kind.
 	Sources map[string]string `json:"sources,omitempty"`
-	// Track and Layer select a simulcast layer: Track is a track ID of the publisher named by ID.
+	// Track and Layer select a simulcast layer: Track is a track ID of the publisher named
+	// by ID. Layer -1 pauses the track's video for this subscriber, as for a hidden tile.
 	Track string     `json:"track,omitempty"`
 	Layer *int       `json:"layer,omitempty"`
 	Peers []PeerInfo `json:"peers,omitempty"`
@@ -125,8 +126,8 @@ func parseClientMessage(data []byte) (Message, error) {
 			return m, fmt.Errorf("answer needs target %q and an sdp", targetSub)
 		}
 	case "layer":
-		if m.ID == "" || m.Track == "" || m.Layer == nil || *m.Layer < 0 || *m.Layer >= numLayers {
-			return m, fmt.Errorf("layer needs id, track, and a layer from 0 to %d", numLayers-1)
+		if m.ID == "" || m.Track == "" || m.Layer == nil || *m.Layer < layerPaused || *m.Layer >= numLayers {
+			return m, fmt.Errorf("layer needs id, track, and a layer from %d to %d", layerPaused, numLayers-1)
 		}
 	case "chat":
 		if strings.TrimSpace(m.Text) == "" || utf8.RuneCountInString(m.Text) > maxChatLen {

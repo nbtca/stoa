@@ -100,10 +100,13 @@ func (d *downTrack) setLayer(layer int) {
 	d.mu.Unlock()
 }
 
-// layer reports the layer this subscriber is receiving or switching to.
+// layer reports the layer this subscriber is receiving or switching to, or layerPaused.
 func (d *downTrack) layer() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.want == layerPaused {
+		return layerPaused
+	}
 	return d.rw.target
 }
 
@@ -123,9 +126,13 @@ func (d *downTrack) write(src int, hdr *rtp.Header, payload []byte, vp8 *vp8Desc
 	if d.stream == nil {
 		return false, errUnbound
 	}
+	if d.want == layerPaused {
+		d.rw.resync = true
+		return false, nil
+	}
 	d.rw.target = pickLayer(d.want, live)
 	o, ok := d.rw.next(src, hdr.SequenceNumber, hdr.Timestamp, vp8, keyframe)
-	waiting = src == d.rw.target && (!d.rw.started || d.rw.src != src)
+	waiting = src == d.rw.target && (!d.rw.started || d.rw.resync || d.rw.src != src)
 	if !ok {
 		return waiting, nil
 	}

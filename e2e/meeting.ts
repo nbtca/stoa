@@ -118,6 +118,27 @@ function audioPacketsSent(page: Page): Promise<number> {
   });
 }
 
+// Video RTP packets a page has received.
+function videoPacketsReceived(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    let packets = 0;
+    for (const pc of window.stoaConnections ?? []) {
+      for (const report of (await pc.getStats()).values()) {
+        if (report.type === "inbound-rtp" && report.kind === "video") {
+          packets += report.packetsReceived;
+        }
+      }
+    }
+    return packets;
+  });
+}
+
+async function videoPacketRate(page: Page): Promise<number> {
+  const before = await videoPacketsReceived(page);
+  await sleep(2000);
+  return ((await videoPacketsReceived(page)) - before) / 2;
+}
+
 // Audio RTP packets per second that a page publishes, measured over 2 s.
 async function audioPacketRate(page: Page): Promise<number> {
   const before = await audioPacketsSent(page);
@@ -339,6 +360,43 @@ try {
       (await widths()).every((w) => w === 160),
     );
     process.stderr.write(`ok: tiles switched from 640 to 160 pixels wide on a 2x screen\n`);
+
+    // A hidden tab receives no video, and gets it back within seconds of being shown.
+    const shown = await videoPacketRate(viewer);
+    const setHidden = (hidden: boolean) =>
+      viewer.evaluate((h) => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => (h ? "hidden" : "visible"),
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, hidden);
+    await setHidden(true);
+    await sleep(500);
+    const hidden = await videoPacketRate(viewer);
+    if (shown < 20 || hidden > 1) {
+      throw new Error(
+        `video packets/s shown ${shown}, hidden ${hidden}: want video only while shown`,
+      );
+    }
+    await setHidden(false);
+    await waitFor("video to resume once the tab is shown", async () => {
+      const decoded = await viewer.evaluate(() =>
+        [...document.querySelectorAll<HTMLVideoElement>(".tile video")]
+          .slice(1)
+          .map((v) => v.getVideoPlaybackQuality().totalVideoFrames),
+      );
+      await sleep(500);
+      const later = await viewer.evaluate(() =>
+        [...document.querySelectorAll<HTMLVideoElement>(".tile video")]
+          .slice(1)
+          .map((v) => v.getVideoPlaybackQuality().totalVideoFrames),
+      );
+      return later.every((n, i) => n > (decoded[i] ?? 0));
+    });
+    process.stderr.write(
+      `ok: a hidden tab received ${hidden} video packets/s instead of ${shown}, and resumed\n`,
+    );
   }
 
   const [sender, ...receivers] = pages;

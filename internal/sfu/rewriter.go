@@ -7,6 +7,9 @@ type rewriter struct {
 	started bool
 	// src is the source being forwarded and target the one to switch to.
 	src, target int
+	// resync is set while forwarding is paused. The next keyframe of target restarts it,
+	// numbered to follow the last packet sent, so the subscriber sees no gap to ask about.
+	resync bool
 	// startSeq is the source sequence number of the keyframe src started at. Older
 	// packets of src are dropped: they cannot be decoded, and after a switch their
 	// rewritten numbers would collide with packets the previous source already sent.
@@ -51,7 +54,13 @@ type out struct {
 // next reports whether a packet from source src should be sent and, if so, its rewritten values.
 // It accepts only packets whose source is the current one, or the target at a keyframe.
 func (w *rewriter) next(src int, seq uint16, ts uint32, d *vp8Descriptor, keyframe bool) (out, bool) {
-	if src == w.target && src != w.src && keyframe {
+	if w.resync {
+		if src != w.target || !keyframe {
+			return out{}, false
+		}
+		w.resync = false
+		w.switchTo(src, seq, ts, d)
+	} else if src == w.target && src != w.src && keyframe {
 		w.switchTo(src, seq, ts, d)
 	} else if !w.started {
 		if !keyframe || src != w.target {

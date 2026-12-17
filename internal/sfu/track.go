@@ -25,6 +25,8 @@ const (
 	layerLow  = 0
 	layerHigh = 1
 	numLayers = 2
+	// layerPaused is what a subscriber asks for to receive none of a track's video.
+	layerPaused = -1
 )
 
 // ridLayer maps the rid of a simulcast encoding to its layer. The web client sends rids "l" and "h".
@@ -188,7 +190,7 @@ func (t *track) forward(layer int, remote *webrtc.TrackRemote, sink Sink) {
 
 // requestKeyframe asks the publisher for a keyframe on one layer, at most once per keyframeInterval.
 func (t *track) requestKeyframe(layer int) {
-	if t.kind != webrtc.RTPCodecTypeVideo {
+	if t.kind != webrtc.RTPCodecTypeVideo || layer < 0 {
 		return
 	}
 	t.pli[layer].request(keyframeInterval, func() { t.sendPLI(layer) })
