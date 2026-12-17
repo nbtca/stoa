@@ -31,6 +31,8 @@ type downTrack struct {
 	payload [maxPayloadSize]byte
 	// rings holds the received packets of each layer for retransmission, nil for audio.
 	rings *[numLayers]packetRing
+	// stats counts what this subscriber was sent, shared by all its down tracks.
+	stats *traffic
 	// sent maps each outgoing sequence number to the packet it came from, by sequence number modulo ringSize.
 	sent [ringSize]sentPacket
 }
@@ -54,8 +56,8 @@ const minResendGap = 20 * time.Millisecond
 
 const maxPayloadSize = 1500
 
-func newDownTrack(id, streamID string, codec webrtc.RTPCodecCapability, layer int, rings *[numLayers]packetRing) *downTrack {
-	return &downTrack{id: id, streamID: streamID, codec: codec, want: layer, rw: rewriter{target: layer}, rings: rings}
+func newDownTrack(id, streamID string, codec webrtc.RTPCodecCapability, layer int, rings *[numLayers]packetRing, stats *traffic) *downTrack {
+	return &downTrack{id: id, streamID: streamID, codec: codec, want: layer, rw: rewriter{target: layer}, rings: rings, stats: stats}
 }
 
 func (d *downTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
@@ -144,6 +146,11 @@ func (d *downTrack) write(src int, hdr *rtp.Header, payload []byte, vp8 *vp8Desc
 		d.sent[o.seq%ringSize] = sentPacket{valid: true, src: src, seq: o.seq, srcSeq: hdr.SequenceNumber, ts: o.ts, pid: o.pid, tl0: o.tl0}
 	}
 	_, err = d.stream.WriteRTP(&d.hdr, payload)
+	if d.stats != nil {
+		d.stats.sentPackets.Add(1)
+		d.stats.sentBytes.Add(int64(len(payload)))
+	}
+	totals.sentBytes.Add(int64(len(payload)))
 	return waiting, err
 }
 
@@ -172,6 +179,10 @@ func (d *downTrack) resend(nacks []rtcp.NackPair) {
 				vp8.rewrite(payload, s.pid, s.tl0)
 			}
 			s.resent = now
+			if d.stats != nil {
+				d.stats.resent.Add(1)
+			}
+			totals.resent.Add(1)
 			d.hdr = rtp.Header{Version: 2, Marker: marker, PayloadType: d.pt, SequenceNumber: seq, Timestamp: s.ts, SSRC: d.ssrc}
 			// A failed write means the connection is closing.
 			_, _ = d.stream.WriteRTP(&d.hdr, payload)

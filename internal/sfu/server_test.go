@@ -1,13 +1,17 @@
 package sfu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -812,4 +816,56 @@ func TestUnresponsiveClientLeavesTheRoom(t *testing.T) {
 	if left := readType(t, ctx, b, "peer-left"); left.ID != joinedGone.ID {
 		t.Errorf("b saw %s leave, want %s", left.ID, joinedGone.ID)
 	}
+}
+
+// syncBuffer collects log output written from several goroutines.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// A participant who leaves must be logged once with how they connected and how much
+// media went each way, so a bad meeting can be explained afterwards.
+func TestLeavingParticipantIsLoggedWithTraffic(t *testing.T) {
+	logs := &syncBuffer{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url := newTestServer(t)
+	a, _ := joinRoom(t, ctx, url, "a")
+	b, joinedB := joinRoom(t, ctx, url, "b")
+	got := subscriber(t, ctx, b)
+	publishAudio(t, ctx, a, []string{"mic"}, nil)
+	select {
+	case <-got:
+	case <-ctx.Done():
+		t.Fatal("subscriber received no audio within 10 s")
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if err := b.Close(websocket.StatusNormalClosure, ""); err != nil {
+		t.Fatal(err)
+	}
+	pattern := regexp.MustCompile(`msg="participant left" room=r peer=` + joinedB.ID + ` guest=true seconds=\d+ transport=udp rtt_ms=-?\d+ in_kbps=0 out_kbps=(\d*[1-9][\d.]*|\d+\.\d*[1-9]\d*) `)
+	for ctx.Err() == nil {
+		if pattern.MatchString(logs.String()) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("no leave line matching %s in:\n%s", pattern, logs)
 }

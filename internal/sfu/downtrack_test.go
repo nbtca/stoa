@@ -46,7 +46,7 @@ func vp8Key(pid uint16) (*vp8Descriptor, []byte) {
 // publisher without simulcast, must get the low layer instead of nothing.
 func TestDownTrackFallsBackToLiveLayer(t *testing.T) {
 	sink := &packetSink{}
-	d := newDownTrack("v", "s", vp8Codec, layerLow, nil)
+	d := newDownTrack("v", "s", vp8Codec, layerLow, nil, nil)
 	d.stream = sink
 	d.setLayer(layerHigh)
 	vp8, payload := vp8Key(1)
@@ -90,7 +90,7 @@ func (s *recordingStream) Write(b []byte) (int, error) { return len(b), nil }
 func TestDownTrackResendsLostPacket(t *testing.T) {
 	var rings [numLayers]packetRing
 	sink := &recordingStream{}
-	d := newDownTrack("v", "s", vp8Codec, layerLow, &rings)
+	d := newDownTrack("v", "s", vp8Codec, layerLow, &rings, &traffic{})
 	d.stream = sink
 	both := [numLayers]bool{true, true}
 	// X=1 S=1, I=1 with a long PictureID, then P=0: a keyframe.

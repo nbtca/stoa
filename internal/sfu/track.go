@@ -47,6 +47,8 @@ type track struct {
 	source string
 	codec  webrtc.RTPCodecCapability
 	pub    *webrtc.PeerConnection
+	// stats counts what the publisher sent.
+	stats *traffic
 
 	mu     sync.RWMutex
 	layers [numLayers]*webrtc.TrackRemote
@@ -149,6 +151,9 @@ func (t *track) forward(layer int, remote *webrtc.TrackRemote, sink Sink) {
 		}
 		now := time.Now().UnixNano()
 		t.lastPacket[layer].Store(now)
+		t.stats.receivedPackets.Add(1)
+		t.stats.receivedBytes.Add(int64(n))
+		totals.receivedBytes.Add(int64(n))
 		live := t.live(now)
 		t.mu.RLock()
 		downs := t.downs

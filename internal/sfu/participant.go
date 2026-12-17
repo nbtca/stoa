@@ -69,6 +69,9 @@ type participant struct {
 	renegotiate bool
 	closed      bool
 	chatTokens  tokens
+	// joinedAt is when the participant joined a room, zero before.
+	joinedAt time.Time
+	stats    traffic
 }
 
 func serveParticipant(readCtx context.Context, srv *Server, ws *websocket.Conn, admit func(room string) (Admission, error)) {
@@ -316,6 +319,7 @@ func (p *participant) join(m Message) {
 	if access.Name != "" {
 		p.name = access.Name
 	}
+	p.joinedAt = time.Now()
 	p.room = p.srv.acquire(m.Room, access.Recording)
 	st := mediaState{micOff: m.MicOff != nil && *m.MicOff, cameraOff: m.CameraOff != nil && *m.CameraOff}
 	p.room.q.push(func() { p.room.join(p, m.Resume, st) })
@@ -418,6 +422,7 @@ func (p *participant) onTrack(remote *webrtc.TrackRemote) {
 			source: source,
 			codec:  remote.Codec().RTPCodecCapability,
 			pub:    p.pub,
+			stats:  &p.stats,
 		}
 		p.published[t.id] = t
 	}
@@ -463,7 +468,7 @@ func (p *participant) subscribe(t *track) {
 		return
 	}
 	// Start everyone on the low layer; the client asks for more once it knows the tile size.
-	d := newDownTrack(t.id, streamID(t.owner.id, t.source), t.codec, layerLow, t.retransmitRings())
+	d := newDownTrack(t.id, streamID(t.owner.id, t.source), t.codec, layerLow, t.retransmitRings(), &p.stats)
 	sender, err := p.sub.AddTrack(d)
 	if err != nil {
 		p.fail(err)
@@ -525,6 +530,9 @@ func (p *participant) close() {
 		return
 	}
 	p.closed = true
+	if p.room != nil {
+		p.logSession()
+	}
 	for t, sub := range p.subs {
 		t.removeDown(sub.down)
 	}

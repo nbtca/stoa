@@ -85,6 +85,7 @@ type Server struct {
 	// pingInterval and pingTimeout are fixed before the server handles a request.
 	pingInterval time.Duration
 	pingTimeout  time.Duration
+	done         chan struct{}
 }
 
 // NewServer listens on cfg.ICEPort and returns a server ready to accept connections.
@@ -120,7 +121,7 @@ func NewServer(cfg Config) (*Server, error) {
 		closeMuxes()
 		return nil, err
 	}
-	return &Server{
+	s := &Server{
 		pubAPI:       pubAPI,
 		subAPI:       subAPI,
 		udp:          udp,
@@ -133,7 +134,10 @@ func NewServer(cfg Config) (*Server, error) {
 		record:       cfg.Record,
 		pingInterval: pingInterval,
 		pingTimeout:  pingTimeout,
-	}, nil
+		done:         make(chan struct{}),
+	}
+	go s.logLoad(s.done)
+	return s, nil
 }
 
 // Buffer sizes per ICE-TCP connection: 20 packets in, and about a second of 1.2 Mbit/s
@@ -150,7 +154,10 @@ func (s *Server) ICEAddr() net.Addr { return s.udp.LocalAddr() }
 func (s *Server) ICETCPAddr() net.Addr { return s.tcp.Addr() }
 
 // Close stops media transport. Open peer connections fail afterwards.
-func (s *Server) Close() error { return errors.Join(s.udpMux.Close(), s.tcpMux.Close()) }
+func (s *Server) Close() error {
+	close(s.done)
+	return errors.Join(s.udpMux.Close(), s.tcpMux.Close())
+}
 
 func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
