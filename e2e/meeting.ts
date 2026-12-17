@@ -715,16 +715,24 @@ try {
       throw new Error(`a guest sees ${badges} moderator badges, want 1`);
     }
     const guestTile = moderator.locator(".tile", { hasText: "peer-1" });
-    await guestTile.hover();
-    await guestTile.getByRole("button", { name: "静音" }).click();
+    // The moderator mutes from the participant list, which works without hovering, and
+    // sees the guest's microphone marked off there afterwards.
+    await moderator.keyboard.press("p");
+    const people = moderator.getByRole("complementary", { name: "参会者" });
+    const guestRow = people.getByRole("listitem").filter({ hasText: "peer-1" });
+    await guestRow.getByRole("button", { name: "静音" }).click();
     await guest.getByRole("button", { name: "开麦克风", exact: true }).waitFor();
     await guest.getByText("peer-0 关闭了你的麦克风").waitFor();
+    await guestRow.getByRole("img", { name: "麦克风已关闭" }).waitFor();
+    await moderator.keyboard.press("p");
 
     moderator.once("dialog", (dialog) => void dialog.accept());
     await guestTile.hover();
     await guestTile.getByRole("button", { name: "移出" }).click();
     await guest.getByText("主持人已将你移出会议").waitFor();
-    process.stderr.write("ok: the moderator muted and removed a guest\n");
+    process.stderr.write(
+      "ok: the moderator muted a guest from the participant list and removed them\n",
+    );
 
     moderator.once("dialog", (dialog) => void dialog.accept());
     await moderator.getByRole("button", { name: "结束会议" }).click();

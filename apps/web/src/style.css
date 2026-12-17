@@ -600,3 +600,74 @@ button.link {
 .muted-talk button {
   padding: 0.4rem 0.8rem;
 }
+
+.people {
+  padding: 0.75rem;
+  overflow-y: auto;
+  border-left: 1px solid #222428;
+}
+
+.people h2 {
+  margin: 0 0 0.75rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.people ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.people li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.6rem;
+  padding: 0.45rem 0.5rem;
+  border-radius: 0.5rem;
+}
+
+.people li:hover {
+  background: rgb(127 127 127 / 0.12);
+}
+
+.people .who {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.people .badge {
+  margin-left: 0.4rem;
+  padding: 0 0.35rem;
+  border-radius: 0.3rem;
+  background: rgb(59 108 246 / 0.85);
+  color: #fff;
+  font-size: 0.75rem;
+}
+
+.people .state {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.people .actions {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.people .actions button {
+  padding: 0.25rem 0.55rem;
+  background: #2c2e33;
+  font-size: 0.8rem;
+}
+
+@media (max-width: 720px) {
+  .people {
+    border-left: 0;
+    border-top: 1px solid #222428;
+  }
+}

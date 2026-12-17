@@ -25,6 +25,7 @@ import "./style.css";
 const session = signal<Session | null>(null);
 const joinError = signal<string | null>(null);
 const chatOpen = signal(false);
+const peopleOpen = signal(false);
 /** Chat messages from others that arrived while the chat was closed. */
 const unread = signal(0);
 /** The tile shown large, by key, or null to follow screen shares. Only this viewer sees it. */
@@ -54,10 +55,18 @@ function copyLink() {
   );
 }
 
+function togglePeople() {
+  peopleOpen.value = !peopleOpen.value;
+  if (peopleOpen.value) {
+    chatOpen.value = false;
+  }
+}
+
 function toggleChat() {
   chatOpen.value = !chatOpen.value;
   if (chatOpen.value) {
     unread.value = 0;
+    peopleOpen.value = false;
   }
 }
 const devicesOpen = signal(false);
@@ -244,6 +253,7 @@ function leave() {
   session.value = null;
   void loadRecordings();
   chatOpen.value = false;
+  peopleOpen.value = false;
   devicesOpen.value = false;
 }
 
@@ -890,6 +900,9 @@ function useShortcuts(current: Session) {
         case "c":
           toggleChat();
           break;
+        case "p":
+          togglePeople();
+          break;
         default:
           return;
       }
@@ -904,6 +917,79 @@ function useTitle(text: string) {
   useEffect(() => {
     document.title = text;
   }, [text]);
+}
+
+function People({ current }: { current: Session }) {
+  const moderating = current.self.value?.moderator === true;
+  const peers = [...current.peers.value.values()].toSorted(
+    (a, b) => Number(b.hand) - Number(a.hand) || a.name.localeCompare(b.name, "zh-CN"),
+  );
+  const self = current.self.value;
+  return (
+    <aside aria-label="参会者" className="people">
+      <h2>参会者（{peers.length + 1}）</h2>
+      <ul>
+        <li>
+          <span className="who">我{self?.moderator && <span className="badge">主持人</span>}</span>
+          <span className="state">
+            {current.hand.value && (
+              <span aria-label="举手" role="img">
+                ✋
+              </span>
+            )}
+            {!current.mic.value && (
+              <span aria-label="麦克风已关闭" role="img">
+                🔇
+              </span>
+            )}
+          </span>
+        </li>
+        {peers.map((peer) => (
+          <li key={peer.id}>
+            <span className="who">
+              {peer.name}
+              {peer.moderator && <span className="badge">主持人</span>}
+              {peer.verified && !peer.moderator && <span className="badge">已验证</span>}
+            </span>
+            <span className="state">
+              {peer.hand && (
+                <span aria-label="举手" role="img">
+                  ✋
+                </span>
+              )}
+              {peer.micOff && (
+                <span aria-label="麦克风已关闭" role="img">
+                  🔇
+                </span>
+              )}
+              {peer.cameraOff && (
+                <span aria-label="摄像头已关闭" role="img">
+                  📷
+                </span>
+              )}
+            </span>
+            {moderating && (
+              <span className="actions">
+                <button disabled={peer.micOff} onClick={() => current.mute(peer.id)} type="button">
+                  静音
+                </button>
+                <button
+                  onClick={() => {
+                    if (confirm(`将 ${peer.name} 移出会议？`)) {
+                      current.remove(peer.id);
+                    }
+                  }}
+                  type="button"
+                >
+                  移出
+                </button>
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </aside>
+  );
 }
 
 function MutedTalkNotice({ current }: { current: Session }) {
@@ -997,7 +1083,7 @@ function Meeting({ current }: { current: Session }) {
   const hasMic = current.local.value.getAudioTracks().length > 0;
   const hasCamera = current.local.value.getVideoTracks().length > 0;
   return (
-    <main className={chatOpen.value ? "meeting with-chat" : "meeting"}>
+    <main className={chatOpen.value || peopleOpen.value ? "meeting with-chat" : "meeting"}>
       {stage ? (
         <section className="focus">
           <div className="stage" key={stage.key}>
@@ -1018,6 +1104,7 @@ function Meeting({ current }: { current: Session }) {
       )}
       <MutedTalkNotice current={current} />
       {chatOpen.value && <Chat current={current} />}
+      {peopleOpen.value && <People current={current} />}
       {devicesOpen.value && <Devices current={current} />}
       <footer className="bar">
         {current.recording.value && (
@@ -1033,7 +1120,20 @@ function Meeting({ current }: { current: Session }) {
           current.notice.value && <p role="status">{current.notice.value}</p>
         )}
         {toast.value && <p role="status">{toast.value}</p>}
-        <span>{count} 人</span>
+        <button
+          aria-pressed={peopleOpen.value}
+          className="secondary"
+          onClick={togglePeople}
+          title="参会者（P）"
+          type="button"
+        >
+          {count} 人
+          {peers.some((peer) => peer.hand) && (
+            <span aria-label="有人举手" className="unread" role="img">
+              ✋
+            </span>
+          )}
+        </button>
         <button
           aria-pressed={hasMic && !current.mic.value}
           className="secondary"
