@@ -267,7 +267,7 @@ try {
   });
   const muted = pages[0];
   if (muted) {
-    await muted.getByRole("button", { name: "关麦克风" }).click();
+    await muted.getByRole("button", { name: "关麦克风", exact: true }).click();
     await waitFor("the muted peer's tile to stay dark for the others for 1.5 s", async () => {
       const dark = await Promise.all(
         pages.slice(1).map(async (page) => {
@@ -290,7 +290,7 @@ try {
         `a muted microphone sent ${rate.toFixed(1)} audio packets/s, want at most 15`,
       );
     }
-    await muted.getByRole("button", { name: "开麦克风" }).click();
+    await muted.getByRole("button", { name: "开麦克风", exact: true }).click();
   }
   process.stderr.write("ok: tiles light up while their audio plays, and not when muted\n");
 
@@ -387,12 +387,12 @@ try {
 
     // M toggles the microphone, but not while typing in the chat.
     await sender.getByLabel("聊天消息").press("m");
-    await sender.getByRole("button", { name: "关麦克风" }).waitFor();
+    await sender.getByRole("button", { name: "关麦克风", exact: true }).waitFor();
     await sender.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await sender.keyboard.press("m");
-    await sender.getByRole("button", { name: "开麦克风" }).waitFor();
+    await sender.getByRole("button", { name: "开麦克风", exact: true }).waitFor();
     await sender.keyboard.press("m");
-    await sender.getByRole("button", { name: "关麦克风" }).waitFor();
+    await sender.getByRole("button", { name: "关麦克风", exact: true }).waitFor();
     // The own camera tile is mirrored; tiles of others are not.
     const mirrored = await sender.evaluate(() =>
       [...document.querySelectorAll(".tile video")].map((v) => getComputedStyle(v).transform),
@@ -594,14 +594,39 @@ try {
   // Turning both off in the lobby must keep them off on joining, show the others an
   // initial and a muted mark, and be remembered for the next meeting.
   const quiet = await newPage(browser, "quiet");
+  // A steady tone instead of the fake microphone's short beeps, so talking while muted is
+  // detected the way continuous speech would be.
+  await quiet.addInitScript(() => {
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      const stream = await open(constraints);
+      if (!constraints?.audio) {
+        return stream;
+      }
+      const context = new AudioContext();
+      const tone = context.createOscillator();
+      const out = context.createMediaStreamDestination();
+      tone.connect(out);
+      tone.start();
+      for (const track of stream.getAudioTracks()) {
+        stream.removeTrack(track);
+        track.stop();
+      }
+      const [audio] = out.stream.getAudioTracks();
+      if (audio) {
+        stream.addTrack(audio);
+      }
+      return stream;
+    };
+  });
   await quiet.goto(`${base}/r/e2e`);
   await quiet.locator(".preview video").waitFor();
-  await quiet.getByRole("button", { name: "关摄像头" }).click();
-  await quiet.getByRole("button", { name: "关麦克风" }).click();
+  await quiet.getByRole("button", { name: "关摄像头", exact: true }).click();
+  await quiet.getByRole("button", { name: "关麦克风", exact: true }).click();
   await quiet.getByLabel("你的名字").fill("quiet");
   await quiet.getByRole("button", { name: "加入会议" }).click();
-  await quiet.getByRole("button", { name: "开摄像头" }).waitFor();
-  await quiet.getByRole("button", { name: "开麦克风" }).waitFor();
+  await quiet.getByRole("button", { name: "开摄像头", exact: true }).waitFor();
+  await quiet.getByRole("button", { name: "开麦克风", exact: true }).waitFor();
   await waitFor("the others to show the quiet peer with an initial and a muted mark", async () => {
     const seen = await Promise.all(
       stay.map(
@@ -612,7 +637,23 @@ try {
     );
     return seen.every(Boolean);
   });
-  await quiet.getByRole("button", { name: "开摄像头" }).click();
+  // Sound into the muted microphone brings up a warning whose button turns it on.
+  await quiet.getByText("你的麦克风已关闭，别人听不到你").waitFor();
+  await quiet.getByRole("button", { name: "打开麦克风" }).click();
+  await quiet.getByRole("button", { name: "关麦克风", exact: true }).waitFor();
+  await quiet
+    .getByText("你的麦克风已关闭，别人听不到你")
+    .waitFor({ state: "detached", timeout: 2000 });
+  await waitFor("the others to drop the quiet peer's muted mark", async () => {
+    const seen = await Promise.all(
+      stay.map(
+        async (page) =>
+          (await quietTile(page).getByRole("img", { name: "麦克风已关闭" }).count()) === 0,
+      ),
+    );
+    return seen.every(Boolean);
+  });
+  await quiet.getByRole("button", { name: "开摄像头", exact: true }).click();
   await waitFor("the others to show the quiet peer's video once the camera is on", async () => {
     const seen = await Promise.all(
       stay.map(async (page) => (await quietTile(page).locator(".avatar").count()) === 0),
@@ -622,10 +663,10 @@ try {
   await quiet.getByRole("button", { name: "离开" }).click();
   await quiet.reload();
   await quiet.locator(".preview").waitFor();
-  await quiet.getByRole("button", { name: "开麦克风" }).waitFor();
+  await quiet.getByRole("button", { name: "开麦克风", exact: true }).waitFor();
   await quiet.close();
   process.stderr.write(
-    "ok: a peer joined with camera and microphone off as chosen in the lobby, and the others saw it\n",
+    "ok: a peer joined with camera and microphone off as chosen in the lobby, was warned when talking muted, and the others saw it\n",
   );
 
   // Chromium with this policy sends no UDP at all, as behind a firewall that blocks it.
@@ -676,7 +717,7 @@ try {
     const guestTile = moderator.locator(".tile", { hasText: "peer-1" });
     await guestTile.hover();
     await guestTile.getByRole("button", { name: "静音" }).click();
-    await guest.getByRole("button", { name: "开麦克风" }).waitFor();
+    await guest.getByRole("button", { name: "开麦克风", exact: true }).waitFor();
     await guest.getByText("peer-0 关闭了你的麦克风").waitFor();
 
     moderator.once("dialog", (dialog) => void dialog.accept());

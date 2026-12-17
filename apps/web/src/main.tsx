@@ -19,7 +19,7 @@ import {
 } from "./api.ts";
 import { type Layer, watchLayer } from "./layers.ts";
 import { type ChatMessage, type Peer, Session } from "./session.ts";
-import { useSpeaking } from "./speaking.ts";
+import { useSpeaking, useTalkingWhileMuted } from "./speaking.ts";
 import "./style.css";
 
 const session = signal<Session | null>(null);
@@ -906,6 +906,22 @@ function useTitle(text: string) {
   }, [text]);
 }
 
+function MutedTalkNotice({ current }: { current: Session }) {
+  const muted = !current.mic.value && current.local.value.getAudioTracks().length > 0;
+  const talking = useTalkingWhileMuted(current.local.value, muted);
+  if (!talking) {
+    return null;
+  }
+  return (
+    <div className="muted-talk" role="alert">
+      你的麦克风已关闭，别人听不到你
+      <button onClick={() => current.setMic(true)} type="button">
+        打开麦克风
+      </button>
+    </div>
+  );
+}
+
 function Meeting({ current }: { current: Session }) {
   useShortcuts(current);
   const title = currentRoom.value?.title ?? "会议";
@@ -1000,6 +1016,7 @@ function Meeting({ current }: { current: Session }) {
           ))}
         </section>
       )}
+      <MutedTalkNotice current={current} />
       {chatOpen.value && <Chat current={current} />}
       {devicesOpen.value && <Devices current={current} />}
       <footer className="bar">

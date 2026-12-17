@@ -60,3 +60,57 @@ export function useSpeaking(stream: MediaStream | null): boolean {
   }, [stream, track]);
   return speaking;
 }
+
+// Talking while muted is flagged only after this much speech within a short span, so a
+// cough or a door does not trigger it.
+const mutedTalkMs = 700;
+
+/**
+ * Whether someone talks into the microphone of stream while it is muted. It listens to an
+ * enabled clone of the muted track, so nothing is sent; the clone stops when muted is false.
+ */
+export function useTalkingWhileMuted(stream: MediaStream | null, muted: boolean): boolean {
+  const [talking, setTalking] = useState(false);
+  const track = stream?.getAudioTracks()[0];
+  useEffect(() => {
+    if (!track || !muted) {
+      setTalking(false);
+      return undefined;
+    }
+    const clone = track.clone();
+    clone.enabled = true;
+    const probe = new MediaStream([clone]);
+    let since = 0;
+    let lastLoud = 0;
+    context ??= new AudioContext();
+    const analyser = context.createAnalyser();
+    analyser.fftSize = samples.length;
+    const source = context.createMediaStreamSource(probe);
+    source.connect(analyser);
+    const local = new Float32Array(samples.length);
+    const id = setInterval(() => {
+      analyser.getFloatTimeDomainData(local);
+      let sum = 0;
+      for (const x of local) {
+        sum += x * x;
+      }
+      const now = performance.now();
+      if (Math.sqrt(sum / local.length) > threshold) {
+        since ||= now;
+        lastLoud = now;
+        if (now - since >= mutedTalkMs) {
+          setTalking(true);
+        }
+      } else if (now - lastLoud > holdMs) {
+        since = 0;
+        setTalking(false);
+      }
+    }, 100);
+    return () => {
+      clearInterval(id);
+      source.disconnect();
+      clone.stop();
+    };
+  }, [track, muted]);
+  return talking;
+}
