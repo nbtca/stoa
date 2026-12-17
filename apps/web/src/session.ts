@@ -52,6 +52,10 @@ const cameraEncodings: Array<RTCRtpEncodingParameters> = [
   { rid: "h", maxBitrate: 1_200_000 },
 ];
 
+// Text stays sharp at 15 fps, and every viewer receives this stream, so it is capped to
+// what the server can send to a room. Without a cap Chrome spends up to 2.5 Mbit/s.
+const screenEncoding: RTCRtpEncodingParameters = { maxBitrate: 1_500_000, maxFramerate: 15 };
+
 // Chrome sends Opus with discontinuous transmission, about one packet per 400 ms of silence
 // instead of 50 a second, only when the answer asks for it. pion copies the offer's
 // parameters into its answer, so the server cannot ask.
@@ -350,10 +354,11 @@ export class Session {
   }
 
   #addScreenTrack(track: MediaStreamTrack, stream: MediaStream) {
-    const { sender } = this.#pub.addTransceiver(track, {
-      direction: "sendonly",
-      streams: [stream],
-    });
+    const init: RTCRtpTransceiverInit = { direction: "sendonly", streams: [stream] };
+    if (track.kind === "video") {
+      init.sendEncodings = [screenEncoding];
+    }
+    const { sender } = this.#pub.addTransceiver(track, init);
     this.#screenSenders.push(sender);
   }
 
