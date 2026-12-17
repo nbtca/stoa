@@ -420,13 +420,32 @@ try {
         const widths = await Promise.all(receivers.map(screenWidths));
         return widths.every((w) => w.length === 1 && (w[0] ?? 0) > 0);
       });
+      if (round === 1) {
+        // The share fills the stage for the viewers, with faces in a strip beside it.
+        for (const page of receivers) {
+          if ((await page.locator(".stage .tile.screen").count()) !== 1) {
+            throw new Error("a shared screen is not on the stage");
+          }
+        }
+        // Pinning a face moves it to the stage, and unpinning brings the share back.
+        const viewer = receivers[0];
+        if (viewer) {
+          await viewer.locator(".strip .tile", { hasText: "peer-0" }).hover();
+          await viewer.getByRole("button", { name: "固定peer-0" }).click();
+          await viewer.locator(".stage .tile", { hasText: "peer-0" }).waitFor();
+          await viewer.getByRole("button", { name: "取消固定peer-0" }).click();
+          await viewer.locator(".stage .tile.screen").waitFor();
+        }
+      }
       await sender.getByRole("button", { name: "停止共享" }).click();
       await waitFor(`stopped screen ${round} to leave every peer`, async () => {
         const widths = await Promise.all(receivers.map(screenWidths));
         return widths.every((w) => w.length === 0);
       });
     }
-    process.stderr.write("ok: a screen was shared and stopped twice, seen by every peer\n");
+    process.stderr.write(
+      "ok: a screen was shared and stopped twice, seen by every peer on the stage, and pinning works\n",
+    );
   }
 
   // The dropped peer loads the page and opens its WebSocket through a relay, so closing

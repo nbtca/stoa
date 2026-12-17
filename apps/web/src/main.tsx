@@ -27,6 +27,13 @@ const joinError = signal<string | null>(null);
 const chatOpen = signal(false);
 /** Chat messages from others that arrived while the chat was closed. */
 const unread = signal(0);
+/** The tile shown large, by key, or null to follow screen shares. Only this viewer sees it. */
+const pinned = signal<string | null>(null);
+
+function togglePin(key: string) {
+  pinned.value = pinned.value === key ? null : key;
+}
+
 /** A short confirmation, such as a copied link, cleared after a few seconds. */
 const toast = signal<string | null>(null);
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -376,6 +383,8 @@ function Tile({
   label,
   micOff = false,
   mirror = false,
+  onPin,
+  pinned: isPinned = false,
   moderator = false,
   muted,
   onLayer,
@@ -390,6 +399,8 @@ function Tile({
   micOff?: boolean;
   /** Shows the video flipped, as people expect to see themselves. Others see it unflipped. */
   mirror?: boolean;
+  onPin?: () => void;
+  pinned?: boolean;
   moderator?: boolean;
   muted: boolean;
   onLayer?: ((layer: Layer) => void) | undefined;
@@ -428,12 +439,34 @@ function Tile({
           </span>
         )}
       </figcaption>
+      {onPin && (
+        <button
+          aria-label={isPinned ? `取消固定${label}` : `固定${label}`}
+          aria-pressed={isPinned}
+          className="pin"
+          onClick={onPin}
+          title={isPinned ? "取消固定" : "固定到大画面"}
+          type="button"
+        >
+          {isPinned ? "取消固定" : "固定"}
+        </button>
+      )}
       {children}
     </figure>
   );
 }
 
-function RemoteTile({ current, peer }: { current: Session; peer: Peer }) {
+function RemoteTile({
+  current,
+  onPin,
+  peer,
+  pinned: isPinned,
+}: {
+  current: Session;
+  onPin: () => void;
+  peer: Peer;
+  pinned: boolean;
+}) {
   const onLayer = useCallback((layer: Layer) => current.setLayer(peer, layer), [current, peer]);
   const moderating = current.self.value?.moderator === true;
   return (
@@ -445,6 +478,8 @@ function RemoteTile({ current, peer }: { current: Session; peer: Peer }) {
       moderator={peer.moderator}
       muted={false}
       onLayer={onLayer}
+      onPin={onPin}
+      pinned={isPinned}
       stream={peer.stream}
       verified={peer.verified}
     >
@@ -877,8 +912,69 @@ function Meeting({ current }: { current: Session }) {
   useTitle(`${unread.value > 0 ? `(${unread.value}) ` : ""}${title} · Stoa`);
   const peers: Array<Peer> = [...current.peers.value.values()];
   const count = peers.length + 1;
-  const screens = peers.filter((peer) => peer.screen);
-  const columns = Math.ceil(Math.sqrt(count + screens.length + (current.screen.value ? 1 : 0)));
+  // Tiles in display order: screen shares first, then me, then everyone else.
+  const tiles: Array<{ key: string; node: ComponentChildren }> = [];
+  for (const peer of peers) {
+    if (peer.screen) {
+      tiles.push({
+        key: `${peer.id}-screen`,
+        node: (
+          <Tile
+            hand={false}
+            label={`${peer.name} 的屏幕`}
+            muted={false}
+            onPin={() => togglePin(`${peer.id}-screen`)}
+            pinned={pinned.value === `${peer.id}-screen`}
+            screen
+            stream={peer.screen}
+          />
+        ),
+      });
+    }
+  }
+  if (current.screen.value) {
+    tiles.push({
+      key: "me-screen",
+      node: <Tile hand={false} label="我的屏幕" muted screen stream={current.screen.value} />,
+    });
+  }
+  tiles.push({
+    key: "me",
+    node: (
+      <Tile
+        cameraOff={!current.camera.value}
+        hand={current.hand.value}
+        label="我"
+        micOff={!current.mic.value}
+        mirror
+        moderator={current.self.value?.moderator ?? false}
+        muted
+        stream={current.local.value}
+        verified={current.self.value?.verified ?? false}
+      />
+    ),
+  });
+  for (const peer of peers) {
+    tiles.push({
+      key: peer.id,
+      node: (
+        <RemoteTile
+          current={current}
+          onPin={() => togglePin(peer.id)}
+          peer={peer}
+          pinned={pinned.value === peer.id}
+        />
+      ),
+    });
+  }
+  // A pinned tile takes the stage; otherwise someone else's screen share does. My own
+  // share stays small, since I can already see my screen.
+  const stageKey =
+    tiles.find((t) => t.key === pinned.value)?.key ??
+    tiles.find((t) => t.key.endsWith("-screen") && t.key !== "me-screen")?.key;
+  const stage = tiles.find((t) => t.key === stageKey);
+  const rest = tiles.filter((t) => t !== stage);
+  const columns = Math.ceil(Math.sqrt(tiles.length));
   const joined = current.state.value === "joined";
   const hand = current.hand.value;
   const self = current.self.value;
@@ -886,35 +982,24 @@ function Meeting({ current }: { current: Session }) {
   const hasCamera = current.local.value.getVideoTracks().length > 0;
   return (
     <main className={chatOpen.value ? "meeting with-chat" : "meeting"}>
-      <section className="grid" style={{ "--columns": columns }}>
-        {screens.map((peer) => (
-          <Tile
-            hand={false}
-            key={`${peer.id}-screen`}
-            label={`${peer.name} 的屏幕`}
-            muted={false}
-            screen
-            stream={peer.screen}
-          />
-        ))}
-        {current.screen.value && (
-          <Tile hand={false} label="我的屏幕" muted screen stream={current.screen.value} />
-        )}
-        <Tile
-          cameraOff={!current.camera.value}
-          hand={hand}
-          label="我"
-          micOff={!current.mic.value}
-          mirror
-          moderator={self?.moderator ?? false}
-          muted
-          stream={current.local.value}
-          verified={self?.verified ?? false}
-        />
-        {peers.map((peer) => (
-          <RemoteTile current={current} key={peer.id} peer={peer} />
-        ))}
-      </section>
+      {stage ? (
+        <section className="focus">
+          <div className="stage" key={stage.key}>
+            {stage.node}
+          </div>
+          <div className="strip">
+            {rest.map((t) => (
+              <div key={t.key}>{t.node}</div>
+            ))}
+          </div>
+        </section>
+      ) : (
+        <section className="grid" style={{ "--columns": columns }}>
+          {tiles.map((t) => (
+            <div key={t.key}>{t.node}</div>
+          ))}
+        </section>
+      )}
       {chatOpen.value && <Chat current={current} />}
       {devicesOpen.value && <Devices current={current} />}
       <footer className="bar">
