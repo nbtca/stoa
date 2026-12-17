@@ -2,7 +2,15 @@ import { useEffect, useState } from "preact/hooks";
 
 // One AudioContext and one timer serve every tile, so the cost stays flat as people join.
 let context: AudioContext | null = null;
-type Watch = { analyser: AnalyserNode; set: (on: boolean) => void; quietSince: number };
+type Watch = {
+  analyser: AnalyserNode;
+  set: (on: boolean) => void;
+  talk: ((ms: number) => void) | undefined;
+  quietSince: number;
+  /** When each check within the last windowMs heard sound, and the milliseconds it counts. */
+  heard: Array<[number, number]>;
+  last: number;
+};
 const watched = new Map<MediaStream, Watch>();
 let timer: ReturnType<typeof setInterval> | undefined;
 // 2048 samples is 43 ms at 48 kHz, so a check every 50 ms sees nearly all the audio.
@@ -13,6 +21,10 @@ const samples = new Float32Array(2048);
 const threshold = 0.02;
 // Stay lit through the gaps between words.
 const holdMs = 600;
+// A late check counts no more than this much sound, so a busy page does not inflate it.
+const maxTickMs = 100;
+// onTalk reports the sound heard within this span.
+const windowMs = 1500;
 
 function tick() {
   const now = performance.now();
@@ -24,15 +36,30 @@ function tick() {
     }
     if (Math.sqrt(sum / samples.length) > threshold) {
       entry.quietSince = now;
+      entry.heard.push([now, Math.min(now - entry.last, maxTickMs)]);
       entry.set(true);
     } else if (now - entry.quietSince > holdMs) {
       entry.set(false);
     }
+    entry.last = now;
+    while (entry.heard.length > 0 && (entry.heard[0]?.[0] ?? now) <= now - windowMs) {
+      entry.heard.shift();
+    }
+    let ms = 0;
+    for (const [, heard] of entry.heard) {
+      ms += heard;
+    }
+    entry.talk?.(ms);
   }
 }
 
-/** Whether stream's audio is loud enough to be someone talking. */
-export function useSpeaking(stream: MediaStream | null): boolean {
+/**
+ * Whether stream's audio is loud enough to be someone talking. onTalk, if given, is called
+ * on each check with the milliseconds of sound in the last 1.5 s. Unlike how long a tile
+ * stays lit, it does not count the gaps, so a beep or a cough each second stays far below
+ * someone talking.
+ */
+export function useSpeaking(stream: MediaStream | null, onTalk?: (ms: number) => void): boolean {
   const [speaking, setSpeaking] = useState(false);
   const track = stream?.getAudioTracks()[0];
   useEffect(() => {
@@ -47,17 +74,25 @@ export function useSpeaking(stream: MediaStream | null): boolean {
     const source = context.createMediaStreamSource(new MediaStream([track]));
     source.connect(analyser);
     const key = stream;
-    watched.set(key, { analyser, set: setSpeaking, quietSince: 0 });
+    watched.set(key, {
+      analyser,
+      set: setSpeaking,
+      talk: onTalk,
+      quietSince: 0,
+      heard: [],
+      last: performance.now(),
+    });
     timer ??= setInterval(tick, 50);
     return () => {
       source.disconnect();
       watched.delete(key);
+      onTalk?.(0);
       if (watched.size === 0) {
         clearInterval(timer);
         timer = undefined;
       }
     };
-  }, [stream, track]);
+  }, [stream, track, onTalk]);
   return speaking;
 }
 
