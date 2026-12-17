@@ -9,6 +9,8 @@ export type PeerInfo = {
   /** Signed in through m1ngsama ID. */
   verified?: boolean;
   moderator?: boolean;
+  micOff?: boolean;
+  cameraOff?: boolean;
 };
 
 export type Peer = {
@@ -17,6 +19,8 @@ export type Peer = {
   hand: boolean;
   verified: boolean;
   moderator: boolean;
+  micOff: boolean;
+  cameraOff: boolean;
   stream: MediaStream | null;
   screen: MediaStream | null;
 };
@@ -76,10 +80,19 @@ type ServerMessage =
   | { type: "answer"; target: "pub"; sdp: string }
   | { type: "chat"; id: string; name: string; text: string }
   | { type: "hand"; id: string; hand: boolean }
+  | { type: "state"; id: string; micOff: boolean; cameraOff: boolean }
   | { type: "error"; error: string };
 
 type ClientMessage =
-  | { type: "join"; room: string; name: string; resume: string }
+  | {
+      type: "join";
+      room: string;
+      name: string;
+      resume: string;
+      micOff: boolean;
+      cameraOff: boolean;
+    }
+  | { type: "state"; micOff: boolean; cameraOff: boolean }
   | { type: "offer"; target: "pub"; sdp: string; sources: Record<string, Source> }
   | { type: "answer"; target: "sub"; sdp: string }
   | { type: "layer"; id: string; track: string; layer: Layer }
@@ -103,6 +116,8 @@ function peer(info: PeerInfo): Peer {
     hand: info.hand ?? false,
     verified: info.verified ?? false,
     moderator: info.moderator ?? false,
+    micOff: info.micOff ?? false,
+    cameraOff: info.cameraOff ?? false,
     stream: null,
     screen: null,
   };
@@ -222,7 +237,14 @@ export class Session {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     this.#ws = new WebSocket(url);
     this.#ws.onopen = () =>
-      this.#send({ type: "join", room: this.#room, name: this.#name, resume: this.#resume });
+      this.#send({
+        type: "join",
+        room: this.#room,
+        name: this.#name,
+        resume: this.#resume,
+        micOff: !this.mic.value,
+        cameraOff: !this.camera.value,
+      });
     this.#ws.onmessage = (event) => {
       if (!current()) {
         return;
@@ -420,6 +442,7 @@ export class Session {
     if (on) {
       this.notice.value = null;
     }
+    this.#sendState();
   }
 
   setCamera(on: boolean) {
@@ -427,6 +450,13 @@ export class Session {
       track.enabled = on;
     }
     this.camera.value = on;
+    this.#sendState();
+  }
+
+  #sendState() {
+    if (this.state.value === "joined") {
+      this.#send({ type: "state", micOff: !this.mic.value, cameraOff: !this.camera.value });
+    }
   }
 
   /** Moderator only: asks a participant to turn off their microphone. */
@@ -530,6 +560,13 @@ export class Session {
           this.setMic(false);
           this.notice.value = `${message.name} 关闭了你的麦克风`;
         }
+        break;
+      case "state":
+        this.#updatePeer(message.id, (peer) => ({
+          ...peer,
+          micOff: message.micOff,
+          cameraOff: message.cameraOff,
+        }));
         break;
       case "hand":
         if (message.id === this.#id) {

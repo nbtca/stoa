@@ -222,6 +222,8 @@ func (p *participant) handle(m Message) {
 		p.chat(m.Text)
 	case "hand":
 		p.setHand(*m.Hand)
+	case "state":
+		p.setState(mediaState{micOff: *m.MicOff, cameraOff: *m.CameraOff})
 	case "mute", "remove", "end":
 		p.moderate(m.Type, m.ID)
 	}
@@ -268,6 +270,16 @@ func (p *participant) setHand(raised bool) {
 	room.q.push(func() { room.setHand(p, raised) })
 }
 
+// setState tells the room whether this participant's microphone and camera are on.
+func (p *participant) setState(st mediaState) {
+	if p.room == nil {
+		p.send(Message{Type: "error", Error: "join before sending state"})
+		return
+	}
+	room := p.room
+	room.q.push(func() { room.setState(p, st) })
+}
+
 // subscription is one track this participant receives.
 type subscription struct {
 	down   *downTrack
@@ -305,7 +317,8 @@ func (p *participant) join(m Message) {
 		p.name = access.Name
 	}
 	p.room = p.srv.acquire(m.Room, access.Recording)
-	p.room.q.push(func() { p.room.join(p, m.Resume) })
+	st := mediaState{micOff: m.MicOff != nil && *m.MicOff, cameraOff: m.CameraOff != nil && *m.CameraOff}
+	p.room.q.push(func() { p.room.join(p, m.Resume, st) })
 }
 
 func (p *participant) newPeerConnection(target string) (*webrtc.PeerConnection, error) {

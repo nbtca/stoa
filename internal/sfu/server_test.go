@@ -261,6 +261,39 @@ func TestRaisedHandIsSharedAndClearedOnLeave(t *testing.T) {
 	}
 }
 
+// What a participant turns off, on joining or later, must reach everyone already in the
+// room and everyone who joins after.
+func TestMicAndCameraStateIsShared(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := newTestServer(t)
+	off, on := true, false
+	a := dial(t, ctx, url)
+	write(t, ctx, a, Message{Type: "join", Room: "r", Name: "a", MicOff: &off, CameraOff: &on})
+	joinedA := readType(t, ctx, a, "joined")
+	if joinedA.Self == nil || !joinedA.Self.MicOff || joinedA.Self.CameraOff {
+		t.Fatalf("a's own info = %+v, want mic off and camera on", joinedA.Self)
+	}
+
+	b, joinedB := joinRoom(t, ctx, url, "b")
+	if len(joinedB.Peers) != 1 || !joinedB.Peers[0].MicOff || joinedB.Peers[0].CameraOff {
+		t.Fatalf("b sees peers %+v, want a with mic off and camera on", joinedB.Peers)
+	}
+
+	write(t, ctx, a, Message{Type: "state", MicOff: &on, CameraOff: &off})
+	m := readType(t, ctx, b, "state")
+	if m.ID != joinedA.ID || m.MicOff == nil || *m.MicOff || m.CameraOff == nil || !*m.CameraOff {
+		t.Fatalf("b got %+v, want a with mic on and camera off", m)
+	}
+
+	_, joinedC := joinRoom(t, ctx, url, "c")
+	for _, p := range joinedC.Peers {
+		if p.ID == joinedA.ID && (p.MicOff || !p.CameraOff) {
+			t.Errorf("c sees a as %+v, want mic on and camera off", p)
+		}
+	}
+}
+
 // publishAudio offers one Opus track per ID from a new pion client, with sources as the
 // offer's source map, and sends a packet on each every 20 ms until ctx ends.
 func publishAudio(t *testing.T, ctx context.Context, ws *websocket.Conn, ids []string, sources map[string]string) {

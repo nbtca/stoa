@@ -36,8 +36,12 @@ type Message struct {
 	// lost its connection does not appear twice.
 	Resume string `json:"resume,omitempty"`
 	// Hand is whether the participant named by ID has a raised hand.
-	Hand  *bool  `json:"hand,omitempty"`
-	Error string `json:"error,omitempty"`
+	Hand *bool `json:"hand,omitempty"`
+	// MicOff and CameraOff, in a join or state message, say whether the participant
+	// named by ID has turned off their microphone or camera. A join without them means on.
+	MicOff    *bool  `json:"micOff,omitempty"`
+	CameraOff *bool  `json:"cameraOff,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // PeerInfo describes another participant in the room.
@@ -48,6 +52,8 @@ type PeerInfo struct {
 	// Verified is true for a participant signed in through m1ngsama ID.
 	Verified  bool `json:"verified,omitempty"`
 	Moderator bool `json:"moderator,omitempty"`
+	MicOff    bool `json:"micOff,omitempty"`
+	CameraOff bool `json:"cameraOff,omitempty"`
 }
 
 const (
@@ -129,6 +135,10 @@ func parseClientMessage(data []byte) (Message, error) {
 	case "hand":
 		if m.Hand == nil {
 			return m, fmt.Errorf("hand needs a hand field")
+		}
+	case "state":
+		if m.MicOff == nil || m.CameraOff == nil {
+			return m, fmt.Errorf("state needs micOff and cameraOff fields")
 		}
 	case "mute", "remove":
 		if m.ID == "" {

@@ -19,6 +19,12 @@ type Room struct {
 	peers     map[*participant]struct{}
 	tracks    map[*participant][]*track
 	hands     map[*participant]struct{}
+	media     map[*participant]mediaState
+}
+
+// mediaState is what a participant has turned off. The zero value is both on.
+type mediaState struct {
+	micOff, cameraOff bool
 }
 
 func newRoom(name string, recording bool) *Room {
@@ -30,6 +36,7 @@ func newRoom(name string, recording bool) *Room {
 		peers:     make(map[*participant]struct{}),
 		tracks:    make(map[*participant][]*track),
 		hands:     make(map[*participant]struct{}),
+		media:     make(map[*participant]mediaState),
 	}
 	go r.q.run()
 	return r
@@ -39,12 +46,16 @@ func (r *Room) stop() { r.q.close() }
 
 func (r *Room) info(p *participant) PeerInfo {
 	_, hand := r.hands[p]
-	return PeerInfo{ID: p.id, Name: p.name, Hand: hand, Verified: p.access.User != "", Moderator: p.access.Moderator}
+	st := r.media[p]
+	return PeerInfo{
+		ID: p.id, Name: p.name, Hand: hand, Verified: p.access.User != "", Moderator: p.access.Moderator,
+		MicOff: st.micOff, CameraOff: st.cameraOff,
+	}
 }
 
 // join adds p to the room. If resume is the secret of a participant already in the room,
 // that participant leaves first.
-func (r *Room) join(p *participant, resume string) {
+func (r *Room) join(p *participant, resume string, st mediaState) {
 	if resume != "" {
 		for old := range r.peers {
 			if subtle.ConstantTimeCompare([]byte(old.resume), []byte(resume)) == 1 {
@@ -54,6 +65,7 @@ func (r *Room) join(p *participant, resume string) {
 			}
 		}
 	}
+	r.media[p] = st
 	peers := make([]PeerInfo, 0, len(r.peers))
 	self := r.info(p)
 	for other := range r.peers {
@@ -80,6 +92,7 @@ func (r *Room) leave(p *participant) {
 	}
 	delete(r.peers, p)
 	delete(r.hands, p)
+	delete(r.media, p)
 	for _, t := range r.tracks[p] {
 		r.broadcast(p, func(other *participant) { other.unsubscribe(t) })
 	}
@@ -131,6 +144,17 @@ func (r *Room) setHand(p *participant, raised bool) {
 	}
 	r.broadcast(nil, func(other *participant) {
 		other.send(Message{Type: "hand", ID: p.id, Hand: &raised})
+	})
+}
+
+// setState records what p has turned off and tells everyone else.
+func (r *Room) setState(p *participant, st mediaState) {
+	if _, ok := r.peers[p]; !ok || r.media[p] == st {
+		return
+	}
+	r.media[p] = st
+	r.broadcast(p, func(other *participant) {
+		other.send(Message{Type: "state", ID: p.id, MicOff: &st.micOff, CameraOff: &st.cameraOff})
 	})
 }
 

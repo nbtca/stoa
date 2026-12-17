@@ -220,6 +220,10 @@ async function join(
   return page;
 }
 
+function quietTile(page: Page) {
+  return page.locator(".tile", { hasText: "quiet" });
+}
+
 let failed = false;
 let browser: Browser | null = null;
 let noUDP: Browser | null = null;
@@ -527,6 +531,43 @@ try {
   await listener.getByRole("button", { name: "离开" }).click();
   process.stderr.write("ok: a peer without a camera joined, was heard, and received everyone\n");
 
+  // Turning both off in the lobby must keep them off on joining, show the others an
+  // initial and a muted mark, and be remembered for the next meeting.
+  const quiet = await newPage(browser, "quiet");
+  await quiet.goto(`${base}/r/e2e`);
+  await quiet.locator(".preview video").waitFor();
+  await quiet.getByRole("button", { name: "关摄像头" }).click();
+  await quiet.getByRole("button", { name: "关麦克风" }).click();
+  await quiet.getByLabel("你的名字").fill("quiet");
+  await quiet.getByRole("button", { name: "加入会议" }).click();
+  await quiet.getByRole("button", { name: "开摄像头" }).waitFor();
+  await quiet.getByRole("button", { name: "开麦克风" }).waitFor();
+  await waitFor("the others to show the quiet peer with an initial and a muted mark", async () => {
+    const seen = await Promise.all(
+      stay.map(
+        async (page) =>
+          (await quietTile(page).locator(".avatar").count()) === 1 &&
+          (await quietTile(page).getByRole("img", { name: "麦克风已关闭" }).count()) === 1,
+      ),
+    );
+    return seen.every(Boolean);
+  });
+  await quiet.getByRole("button", { name: "开摄像头" }).click();
+  await waitFor("the others to show the quiet peer's video once the camera is on", async () => {
+    const seen = await Promise.all(
+      stay.map(async (page) => (await quietTile(page).locator(".avatar").count()) === 0),
+    );
+    return seen.every(Boolean);
+  });
+  await quiet.getByRole("button", { name: "离开" }).click();
+  await quiet.reload();
+  await quiet.locator(".preview").waitFor();
+  await quiet.getByRole("button", { name: "开麦克风" }).waitFor();
+  await quiet.close();
+  process.stderr.write(
+    "ok: a peer joined with camera and microphone off as chosen in the lobby, and the others saw it\n",
+  );
+
   // Chromium with this policy sends no UDP at all, as behind a firewall that blocks it.
   noUDP = await chromium.launch({
     args: [...browserArgs, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
@@ -594,11 +635,13 @@ try {
 
     const files = moderator.locator(".recordings a[download]");
     // Chromium's fake screen capture has audio too, so each of the two shares is recorded, and
-    // so are the microphones of the peers that joined without a camera and without UDP.
+    // so are the microphones of the peers that joined without a camera, without UDP, and
+    // with the microphone off, which still sends silence.
     const names = async () => (await files.allTextContents()).toSorted();
     const expected = [
       ...Array.from({ length: peers }, (_, i) => `peer-${i}`),
       "no-camera",
+      "quiet",
       "tcp-only",
       // Each session of the peer that reconnected records its own file.
       "dropped",

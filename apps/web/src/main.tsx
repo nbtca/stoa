@@ -34,6 +34,13 @@ const me = signal<Me | null | undefined>(undefined);
 /** The room at /r/<name>: undefined while loading, null if it does not exist. */
 const currentRoom = signal<RoomInfo | null | undefined>(undefined);
 const myRooms = signal<ReadonlyArray<RoomInfo>>([]);
+/** The camera and microphone shown in the lobby, handed to the meeting on joining. */
+const preview = signal<MediaStream | null>(null);
+const previewNotice = signal<string | null>(null);
+// Whether to join with the microphone and camera on, remembered between meetings.
+const wantMic = signal(localStorage.getItem("stoa.mic") !== "off");
+const wantCamera = signal(localStorage.getItem("stoa.camera") !== "off");
+let previewOpening: Promise<void> | null = null;
 /** Shown on the room page after a session ends, such as being removed. */
 const endedReason = signal<string | null>(null);
 /** The current room's recordings, loaded only for its owner. */
@@ -99,11 +106,80 @@ function mediaNotice(stream: MediaStream): string | null {
   return video ? null : "无法使用摄像头，别人只能听到你的声音";
 }
 
+/** Asks for the camera and microphone once, for the lobby preview. */
+function openPreview(): Promise<void> {
+  if (preview.value) {
+    return Promise.resolve();
+  }
+  previewOpening ??= openMedia()
+    .then((stream) => {
+      for (const track of stream.getTracks()) {
+        track.enabled = track.kind === "audio" ? wantMic.value : wantCamera.value;
+      }
+      preview.value = stream;
+      previewNotice.value = mediaNotice(stream);
+      void loadDevices();
+    })
+    .finally(() => {
+      previewOpening = null;
+    });
+  return previewOpening;
+}
+
+function setWant(kind: "audio" | "video", on: boolean) {
+  (kind === "audio" ? wantMic : wantCamera).value = on;
+  localStorage.setItem(kind === "audio" ? "stoa.mic" : "stoa.camera", on ? "on" : "off");
+  for (const track of preview.value?.getTracks() ?? []) {
+    if (track.kind === kind) {
+      track.enabled = on;
+    }
+  }
+}
+
+async function choosePreviewDevice(kind: "audioinput" | "videoinput", id: string) {
+  const stream = preview.value;
+  if (!stream) {
+    return;
+  }
+  const media = kind === "audioinput" ? "audio" : "video";
+  const old = stream.getTracks().find((t) => t.kind === media);
+  if (old?.getSettings().deviceId === id) {
+    return;
+  }
+  try {
+    const fresh = await navigator.mediaDevices.getUserMedia({
+      [media]: { deviceId: { exact: id } },
+    });
+    const track = fresh.getTracks()[0];
+    if (!track) {
+      return;
+    }
+    track.enabled = media === "audio" ? wantMic.value : wantCamera.value;
+    if (old) {
+      stream.removeTrack(old);
+      old.stop();
+    }
+    stream.addTrack(track);
+    localStorage.setItem(`stoa.${kind}`, id);
+    preview.value = new MediaStream(stream.getTracks());
+    previewNotice.value = mediaNotice(preview.value);
+  } catch (error) {
+    previewNotice.value = errorMessage(
+      error,
+      media === "audio" ? "无法使用这个麦克风" : "无法使用这个摄像头",
+    );
+  }
+}
+
 async function join(room: string, name: string) {
   joinError.value = null;
   endedReason.value = null;
-  const stream = await openMedia();
+  await openPreview();
+  const stream = preview.value ?? new MediaStream();
+  preview.value = null;
   const current = new Session(room, name, stream);
+  current.setMic(wantMic.value && stream.getAudioTracks().length > 0);
+  current.setCamera(wantCamera.value && stream.getVideoTracks().length > 0);
   current.notice.value = mediaNotice(stream);
   session.value = current;
   current.state.subscribe((state) => {
@@ -217,10 +293,12 @@ function Devices({ current }: { current: Session }) {
 }
 
 function Video({
+  hidden = false,
   muted,
   onLayer,
   stream,
 }: {
+  hidden?: boolean;
   muted: boolean;
   onLayer?: ((layer: Layer) => void) | undefined;
   stream: MediaStream | null;
@@ -243,7 +321,7 @@ function Video({
     const el = ref.current;
     return el && onLayer && stream ? watchLayer(el, onLayer) : undefined;
   }, [onLayer, stream]);
-  return <video autoPlay muted={muted} playsInline ref={ref} />;
+  return <video autoPlay hidden={hidden} muted={muted} playsInline ref={ref} />;
 }
 
 const graphemes = new Intl.Segmenter();
@@ -253,9 +331,11 @@ function initial(name: string): string {
 }
 
 function Tile({
+  cameraOff = false,
   children,
   hand,
   label,
+  micOff = false,
   moderator = false,
   muted,
   onLayer,
@@ -263,9 +343,11 @@ function Tile({
   stream,
   verified = false,
 }: {
+  cameraOff?: boolean;
   children?: ComponentChildren;
   hand: boolean;
   label: string;
+  micOff?: boolean;
   moderator?: boolean;
   muted: boolean;
   onLayer?: ((layer: Layer) => void) | undefined;
@@ -273,11 +355,11 @@ function Tile({
   stream: MediaStream | null;
   verified?: boolean;
 }) {
-  const video = (stream?.getVideoTracks().length ?? 0) > 0;
-  const speaking = useSpeaking(screen ? null : stream);
+  const video = !cameraOff && (stream?.getVideoTracks().length ?? 0) > 0;
+  const speaking = useSpeaking(screen || micOff ? null : stream);
   return (
     <figure className={`tile${screen ? " screen" : ""}${speaking ? " speaking" : ""}`}>
-      <Video muted={muted} onLayer={onLayer} stream={stream} />
+      <Video hidden={!video && !screen} muted={muted} onLayer={onLayer} stream={stream} />
       {!video && !screen && (
         <span aria-hidden="true" className="avatar">
           {initial(label)}
@@ -287,6 +369,11 @@ function Tile({
         {hand && (
           <span aria-label="举手" className="hand" role="img">
             ✋
+          </span>
+        )}
+        {micOff && !screen && (
+          <span aria-label="麦克风已关闭" className="mic-off" role="img" title="麦克风已关闭">
+            🔇
           </span>
         )}
         {label}
@@ -307,8 +394,10 @@ function RemoteTile({ current, peer }: { current: Session; peer: Peer }) {
   const moderating = current.self.value?.moderator === true;
   return (
     <Tile
+      cameraOff={peer.cameraOff}
       hand={peer.hand}
       label={peer.name}
+      micOff={peer.micOff}
       moderator={peer.moderator}
       muted={false}
       onLayer={onLayer}
@@ -436,6 +525,79 @@ function onJoin(event: SubmitEvent) {
   void join(room.name, name);
 }
 
+function Preview() {
+  useEffect(() => {
+    openPreview().catch((error: unknown) => {
+      previewNotice.value = errorMessage(error, "无法打开摄像头和麦克风");
+    });
+  }, []);
+  const stream = preview.value;
+  const camera = wantCamera.value;
+  const hasMic = (stream?.getAudioTracks().length ?? 0) > 0;
+  const hasCamera = (stream?.getVideoTracks().length ?? 0) > 0;
+  const mic = stream?.getAudioTracks()[0]?.getSettings().deviceId ?? "";
+  const cam = stream?.getVideoTracks()[0]?.getSettings().deviceId ?? "";
+  return (
+    <section aria-label="会前检查" className="preview">
+      <Tile
+        cameraOff={!camera}
+        hand={false}
+        label={me.value?.name ?? "我"}
+        micOff={!wantMic.value}
+        muted
+        stream={stream}
+      />
+      <div className="preview-controls">
+        <button
+          aria-pressed={hasMic && !wantMic.value}
+          className="secondary"
+          disabled={!hasMic}
+          onClick={() => setWant("audio", !wantMic.value)}
+          type="button"
+        >
+          {wantMic.value && hasMic ? "关麦克风" : "开麦克风"}
+        </button>
+        <button
+          aria-pressed={hasCamera && !camera}
+          className="secondary"
+          disabled={!hasCamera}
+          onClick={() => setWant("video", !camera)}
+          type="button"
+        >
+          {camera && hasCamera ? "关摄像头" : "开摄像头"}
+        </button>
+      </div>
+      {hasMic && (
+        <DeviceSelect
+          kind="audioinput"
+          label="麦克风"
+          onChange={(id) => void choosePreviewDevice("audioinput", id)}
+          value={mic}
+        />
+      )}
+      {hasCamera && (
+        <DeviceSelect
+          kind="videoinput"
+          label="摄像头"
+          onChange={(id) => void choosePreviewDevice("videoinput", id)}
+          value={cam}
+        />
+      )}
+      {"setSinkId" in HTMLMediaElement.prototype && (
+        <DeviceSelect
+          kind="audiooutput"
+          label="扬声器"
+          onChange={chooseSpeaker}
+          value={speaker.value || "default"}
+        />
+      )}
+      {stream === null && !previewNotice.value && <p role="status">正在打开摄像头和麦克风……</p>}
+      {previewNotice.value && <p role="status">{previewNotice.value}</p>}
+      {hasMic && wantMic.value && <p className="hint">说句话，画面边框变绿说明麦克风正常</p>}
+    </section>
+  );
+}
+
 function RoomLobby() {
   const room = currentRoom.value;
   if (room === undefined) {
@@ -462,6 +624,7 @@ function RoomLobby() {
         </p>
       )}
       {endedReason.value && <p role="alert">{endedReason.value}</p>}
+      <Preview />
       <form onSubmit={onJoin}>
         {person ? (
           <p>将以 {person.name} 的身份加入</p>
@@ -642,8 +805,10 @@ function Meeting({ current }: { current: Session }) {
           <Tile hand={false} label="我的屏幕" muted screen stream={current.screen.value} />
         )}
         <Tile
+          cameraOff={!current.camera.value}
           hand={hand}
           label="我"
+          micOff={!current.mic.value}
           moderator={self?.moderator ?? false}
           muted
           stream={current.local.value}
