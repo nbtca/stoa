@@ -30,6 +30,56 @@ const peopleOpen = signal(false);
 const gridPage = signal(0);
 // LiveKit and Meet show about this many tiles a page; more makes faces too small to read.
 const tilesPerPage = 9;
+/** Milliseconds of sound from each remote person in the last 1.5 s, by peer id. */
+const talked = new Map<string, number>();
+// Someone on another page with this much sound in the last 1.5 s moves onto the page being
+// viewed. Coughs, typing, and other short sounds reorder nothing.
+const promoteMs = 1000;
+/** Remote people in grid order, by id. People missing from it follow in joining order. */
+const peerOrder = signal<ReadonlyArray<string>>([]);
+
+/** ids in the order of order, followed by the ids that order lacks. */
+function arrange(order: ReadonlyArray<string>, ids: ReadonlyArray<string>): Array<string> {
+  const present = new Set(ids);
+  const kept = order.filter((id) => present.has(id));
+  const known = new Set(kept);
+  return [...kept, ...ids.filter((id) => !known.has(id))];
+}
+
+/**
+ * The grid order after one person talking on another page trades places with the quietest
+ * remote person on page, the last of equals, or null if nobody moves. first is the grid
+ * index of ids[0].
+ */
+function promote(ids: ReadonlyArray<string>, first: number, page: number): Array<string> | null {
+  const start = page * tilesPerPage;
+  const end = start + tilesPerPage;
+  const from = ids.findIndex((id, i) => {
+    const at = first + i;
+    return (talked.get(id) ?? 0) >= promoteMs && (at < start || at >= end);
+  });
+  const speaker = ids[from];
+  if (speaker === undefined) {
+    return null;
+  }
+  let to = -1;
+  let least = promoteMs;
+  for (let at = Math.min(end, first + ids.length) - 1; at >= Math.max(start, first); at--) {
+    const ms = talked.get(ids[at - first] ?? "") ?? 0;
+    if (ms < least) {
+      least = ms;
+      to = at - first;
+    }
+  }
+  const quiet = ids[to];
+  if (quiet === undefined) {
+    return null;
+  }
+  const next = [...ids];
+  next[to] = speaker;
+  next[from] = quiet;
+  return next;
+}
 /** Chat messages from others that arrived while the chat was closed. */
 const unread = signal(0);
 /** The browser refused to play sound until the person interacts with the page. */
@@ -449,6 +499,7 @@ function Tile({
   moderator = false,
   muted,
   onLayer,
+  onTalk,
   screen = false,
   stream,
   verified = false,
@@ -465,12 +516,14 @@ function Tile({
   moderator?: boolean;
   muted: boolean;
   onLayer?: ((layer: Layer) => void) | undefined;
+  /** Called with the milliseconds of sound since the person last went quiet. */
+  onTalk?: ((ms: number) => void) | undefined;
   screen?: boolean;
   stream: MediaStream | null;
   verified?: boolean;
 }) {
   const video = !cameraOff && (stream?.getVideoTracks().length ?? 0) > 0;
-  const speaking = useSpeaking(screen || micOff ? null : stream);
+  const speaking = useSpeaking(screen || micOff ? null : stream, onTalk);
   return (
     <figure
       className={`tile${screen ? " screen" : ""}${speaking ? " speaking" : ""}${mirror ? " mirror" : ""}`}
@@ -530,6 +583,16 @@ function RemoteTile({
   pinned: boolean;
 }) {
   const onLayer = useCallback((layer: Layer) => current.setLayer(peer, layer), [current, peer]);
+  const onTalk = useCallback(
+    (ms: number) => {
+      if (ms > 0) {
+        talked.set(peer.id, ms);
+      } else {
+        talked.delete(peer.id);
+      }
+    },
+    [peer.id],
+  );
   const moderating = current.self.value?.moderator === true;
   return (
     <Tile
@@ -541,6 +604,7 @@ function RemoteTile({
       muted={false}
       onLayer={onLayer}
       onPin={onPin}
+      onTalk={onTalk}
       pinned={isPinned}
       stream={peer.stream}
       verified={peer.verified}
@@ -1108,7 +1172,17 @@ function Meeting({ current }: { current: Session }) {
       />
     ),
   });
-  for (const peer of peers) {
+  const first = tiles.length;
+  const ids = arrange(
+    peerOrder.value,
+    peers.map((p) => p.id),
+  );
+  const byId = new Map(peers.map((p) => [p.id, p]));
+  for (const id of ids) {
+    const peer = byId.get(id);
+    if (!peer) {
+      continue;
+    }
     tiles.push({
       key: peer.id,
       node: (
@@ -1132,6 +1206,24 @@ function Meeting({ current }: { current: Session }) {
   const page = Math.min(gridPage.value, pages - 1);
   const onPage = (i: number) => Math.floor(i / tilesPerPage) === page;
   const columns = Math.ceil(Math.sqrt(Math.min(tiles.length, tilesPerPage)));
+  const paged = !stage && pages > 1;
+  const layoutRef = useRef({ first, ids, page });
+  useEffect(() => {
+    layoutRef.current = { first, ids, page };
+  });
+  useEffect(() => {
+    if (!paged) {
+      return undefined;
+    }
+    const timer = setInterval(() => {
+      const l = layoutRef.current;
+      const next = promote(l.ids, l.first, l.page);
+      if (next) {
+        peerOrder.value = next;
+      }
+    }, 250);
+    return () => clearInterval(timer);
+  }, [paged]);
   const joined = current.state.value === "joined";
   const hand = current.hand.value;
   const self = current.self.value;

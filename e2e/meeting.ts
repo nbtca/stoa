@@ -222,6 +222,7 @@ type JoinOptions = { camera?: boolean; origin?: string; scale?: number };
 declare global {
   interface Window {
     stoaConnections?: Array<RTCPeerConnection>;
+    stoaRestore?: Array<() => Promise<void>>;
   }
 }
 
@@ -494,6 +495,60 @@ try {
       process.stderr.write(
         `ok: the grid paged ${want + 1} tiles; ${after.length} off-page tiles kept audio without video\n`,
       );
+
+      // Someone on another page who talks for a while trades places with a quiet person on
+      // the page being viewed. The fake microphone only beeps, so that peer sends a tone.
+      const names = (hidden: boolean) =>
+        viewer.evaluate(
+          (h) =>
+            [...document.querySelectorAll<HTMLDivElement>(".grid > div")].flatMap((d) =>
+              d.hidden === h ? [/peer-\d+/.exec(d.textContent ?? "")?.[0] ?? ""] : [],
+            ),
+          hidden,
+        );
+      const shown = await names(false);
+      const [talker] = await names(true);
+      const speaker = pages.find((_, i) => `peer-${i}` === talker);
+      if (!talker || !speaker) {
+        throw new Error(`no peer to talk on another page; page shows ${shown.join(", ")}`);
+      }
+      await speaker.evaluate(async () => {
+        const context = new AudioContext();
+        const tone = context.createOscillator();
+        const out = context.createMediaStreamDestination();
+        tone.connect(out);
+        tone.start();
+        const [track] = out.stream.getAudioTracks();
+        const restore: Array<() => Promise<void>> = [];
+        for (const pc of window.stoaConnections ?? []) {
+          if (pc.connectionState === "closed") {
+            continue;
+          }
+          for (const sender of pc.getSenders()) {
+            const mic = sender.track;
+            if (mic?.kind === "audio") {
+              await sender.replaceTrack(track ?? null);
+              restore.push(() => sender.replaceTrack(mic));
+            }
+          }
+        }
+        restore.push(async () => {
+          tone.stop();
+          await context.close();
+        });
+        window.stoaRestore = restore;
+      });
+      await waitFor(`${talker}, talking on another page, to move onto the page`, async () => {
+        const now = await names(false);
+        const changed = now.flatMap((n, i) => (n === shown[i] ? [] : [i]));
+        return changed.length === 1 && now[changed[0] ?? -1] === talker;
+      });
+      await speaker.evaluate(async () => {
+        for (const undo of window.stoaRestore ?? []) {
+          await undo();
+        }
+      });
+      process.stderr.write(`ok: ${talker}, talking on page 2, moved onto page 1\n`);
     }
   }
 
