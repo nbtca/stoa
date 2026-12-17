@@ -389,22 +389,38 @@ function Video({
 function Audio({ stream }: { stream: MediaStream | null }) {
   const ref = useRef<HTMLAudioElement>(null);
   const sink = speaker.value;
-  const track = stream?.getAudioTracks()[0];
   useEffect(() => {
     const el = ref.current;
-    if (!el) {
-      return;
+    if (!el || !stream) {
+      return undefined;
     }
-    el.srcObject = track ? new MediaStream([track]) : null;
-    // Setting srcObject on an element that already autoplayed does not always restart it.
-    if (track) {
-      el.play().catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === "NotAllowedError") {
-          audioBlocked.value = true;
-        }
-      });
-    }
-  }, [track]);
+    // A peer's audio track often joins its stream after the video track, without the
+    // stream object changing, so follow the stream instead of one track.
+    let current: MediaStreamTrack | undefined;
+    const attach = () => {
+      const track = stream.getAudioTracks()[0];
+      if (track === current) {
+        return;
+      }
+      current = track;
+      el.srcObject = track ? new MediaStream([track]) : null;
+      if (track) {
+        el.play().catch((error: unknown) => {
+          if (error instanceof DOMException && error.name === "NotAllowedError") {
+            audioBlocked.value = true;
+          }
+        });
+      }
+    };
+    attach();
+    stream.addEventListener("addtrack", attach);
+    stream.addEventListener("removetrack", attach);
+    return () => {
+      stream.removeEventListener("addtrack", attach);
+      stream.removeEventListener("removetrack", attach);
+      el.srcObject = null;
+    };
+  }, [stream]);
   useEffect(() => {
     const el = ref.current;
     if (el && "setSinkId" in el && el.sinkId !== sink) {

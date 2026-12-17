@@ -283,6 +283,20 @@ try {
   }
   process.stderr.write("ok: every peer saw the recording notice and badge\n");
 
+  // Each remote person's sound plays through its own audio element. A peer's audio track
+  // often joins its stream after the video, so this fails if the element misses it.
+  await waitFor("every remote audio element to play", async () => {
+    const playing = await Promise.all(
+      pages.map((page) =>
+        page.evaluate(() => {
+          const audio = [...document.querySelectorAll<HTMLAudioElement>(".tile audio")];
+          return audio.length > 0 && audio.every((a) => !a.paused && a.srcObject !== null);
+        }),
+      ),
+    );
+    return playing.every(Boolean);
+  });
+
   // Chromium's fake microphone beeps briefly once a second, so each tile with sound
   // lights up for a moment at a time. Collect, per page, the names seen lit.
   const lit = pages.map(() => new Set<string>());
