@@ -25,6 +25,34 @@ import "./style.css";
 const session = signal<Session | null>(null);
 const joinError = signal<string | null>(null);
 const chatOpen = signal(false);
+/** Chat messages from others that arrived while the chat was closed. */
+const unread = signal(0);
+/** A short confirmation, such as a copied link, cleared after a few seconds. */
+const toast = signal<string | null>(null);
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+function showToast(text: string) {
+  toast.value = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.value = null;
+  }, 2500);
+}
+
+function copyLink() {
+  const url = location.origin + location.pathname;
+  navigator.clipboard.writeText(url).then(
+    () => showToast("会议链接已复制"),
+    () => showToast(`复制失败，请手动复制：${url}`),
+  );
+}
+
+function toggleChat() {
+  chatOpen.value = !chatOpen.value;
+  if (chatOpen.value) {
+    unread.value = 0;
+  }
+}
 const devicesOpen = signal(false);
 const devices = signal<ReadonlyArray<MediaDeviceInfo>>([]);
 /** The chosen speaker, or "" for the system default. */
@@ -182,6 +210,17 @@ async function join(room: string, name: string) {
   current.setCamera(wantCamera.value && stream.getVideoTracks().length > 0);
   current.notice.value = mediaNotice(stream);
   session.value = current;
+  unread.value = 0;
+  let seen = 0;
+  current.chat.subscribe((messages) => {
+    const last = messages.at(-1);
+    if (last && last.seq >= seen) {
+      seen = last.seq + 1;
+      if (!chatOpen.value && !last.mine) {
+        unread.value++;
+      }
+    }
+  });
   current.state.subscribe((state) => {
     if (state === "closed" && session.value === current) {
       endedReason.value = current.error.value;
@@ -336,6 +375,7 @@ function Tile({
   hand,
   label,
   micOff = false,
+  mirror = false,
   moderator = false,
   muted,
   onLayer,
@@ -348,6 +388,8 @@ function Tile({
   hand: boolean;
   label: string;
   micOff?: boolean;
+  /** Shows the video flipped, as people expect to see themselves. Others see it unflipped. */
+  mirror?: boolean;
   moderator?: boolean;
   muted: boolean;
   onLayer?: ((layer: Layer) => void) | undefined;
@@ -358,7 +400,9 @@ function Tile({
   const video = !cameraOff && (stream?.getVideoTracks().length ?? 0) > 0;
   const speaking = useSpeaking(screen || micOff ? null : stream);
   return (
-    <figure className={`tile${screen ? " screen" : ""}${speaking ? " speaking" : ""}`}>
+    <figure
+      className={`tile${screen ? " screen" : ""}${speaking ? " speaking" : ""}${mirror ? " mirror" : ""}`}
+    >
       <Video hidden={!video && !screen} muted={muted} onLayer={onLayer} stream={stream} />
       {!video && !screen && (
         <span aria-hidden="true" className="avatar">
@@ -544,6 +588,7 @@ function Preview() {
         hand={false}
         label={me.value?.name ?? "我"}
         micOff={!wantMic.value}
+        mirror
         muted
         stream={stream}
       />
@@ -600,6 +645,7 @@ function Preview() {
 
 function RoomLobby() {
   const room = currentRoom.value;
+  useTitle(room ? `${room.title} · Stoa` : "Stoa");
   if (room === undefined) {
     return null;
   }
@@ -778,7 +824,57 @@ function shareScreen(current: Session) {
   });
 }
 
+// Single keys act only when no text field or other control has focus, so typing in chat
+// and pressing Space on a focused button keep working.
+function useShortcuts(current: Session) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable]")) {
+        return;
+      }
+      switch (event.key.toLowerCase()) {
+        case "m":
+          if (current.local.value.getAudioTracks().length > 0) {
+            current.setMic(!current.mic.value);
+          }
+          break;
+        case "v":
+          if (current.local.value.getVideoTracks().length > 0) {
+            current.setCamera(!current.camera.value);
+          }
+          break;
+        case "h":
+          if (current.state.value === "joined") {
+            current.setHand(!current.hand.value);
+          }
+          break;
+        case "c":
+          toggleChat();
+          break;
+        default:
+          return;
+      }
+      event.preventDefault();
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [current]);
+}
+
+function useTitle(text: string) {
+  useEffect(() => {
+    document.title = text;
+  }, [text]);
+}
+
 function Meeting({ current }: { current: Session }) {
+  useShortcuts(current);
+  const title = currentRoom.value?.title ?? "会议";
+  useTitle(`${unread.value > 0 ? `(${unread.value}) ` : ""}${title} · Stoa`);
   const peers: Array<Peer> = [...current.peers.value.values()];
   const count = peers.length + 1;
   const screens = peers.filter((peer) => peer.screen);
@@ -809,6 +905,7 @@ function Meeting({ current }: { current: Session }) {
           hand={hand}
           label="我"
           micOff={!current.mic.value}
+          mirror
           moderator={self?.moderator ?? false}
           muted
           stream={current.local.value}
@@ -833,12 +930,14 @@ function Meeting({ current }: { current: Session }) {
         ) : (
           current.notice.value && <p role="status">{current.notice.value}</p>
         )}
+        {toast.value && <p role="status">{toast.value}</p>}
         <span>{count} 人</span>
         <button
           aria-pressed={hasMic && !current.mic.value}
           className="secondary"
           disabled={!hasMic}
           onClick={() => current.setMic(!current.mic.value)}
+          title="麦克风（M）"
           type="button"
         >
           {current.mic.value ? "关麦克风" : "开麦克风"}
@@ -848,6 +947,7 @@ function Meeting({ current }: { current: Session }) {
           className="secondary"
           disabled={!hasCamera}
           onClick={() => current.setCamera(!current.camera.value)}
+          title="摄像头（V）"
           type="button"
         >
           {current.camera.value ? "关摄像头" : "开摄像头"}
@@ -857,6 +957,7 @@ function Meeting({ current }: { current: Session }) {
           className="secondary"
           disabled={!joined}
           onClick={() => current.setHand(!hand)}
+          title="举手（H）"
           type="button"
         >
           {hand ? "放下手" : "举手"}
@@ -888,12 +989,19 @@ function Meeting({ current }: { current: Session }) {
         <button
           aria-pressed={chatOpen.value}
           className="secondary"
-          onClick={() => {
-            chatOpen.value = !chatOpen.value;
-          }}
+          onClick={toggleChat}
+          title="聊天（C）"
           type="button"
         >
           聊天
+          {unread.value > 0 && (
+            <span aria-label={`${unread.value} 条未读`} className="unread">
+              {unread.value > 99 ? "99+" : unread.value}
+            </span>
+          )}
+        </button>
+        <button className="secondary" onClick={copyLink} type="button">
+          复制链接
         </button>
         {self?.moderator && (
           <button

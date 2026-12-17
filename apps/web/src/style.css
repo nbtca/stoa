@@ -450,6 +450,20 @@ button.link {
   color: #ffd37a;
 }
 
+.tile.mirror video {
+  transform: scaleX(-1);
+}
+
+.unread {
+  margin-left: 0.4rem;
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  background: #e5534b;
+  color: #fff;
+  font-size: 0.75rem;
+  line-height: 1.3rem;
+}
+
 .tile .mic-off {
   margin-right: 0.35rem;
 }

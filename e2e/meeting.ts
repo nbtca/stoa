@@ -348,8 +348,20 @@ try {
     await input.fill("大家好");
     await input.press("Enter");
     await sender.getByRole("button", { name: "举手" }).click();
+    // The receivers have chat closed, so the message shows as unread in the button and title.
     for (const page of receivers) {
-      await page.getByRole("button", { name: "聊天" }).click();
+      await page.getByLabel("1 条未读").waitFor();
+      if (!(await page.title()).startsWith("(1) ")) {
+        throw new Error(
+          `page title is ${JSON.stringify(await page.title())}, want the unread count first`,
+        );
+      }
+      // C opens the chat and clears the count.
+      await page.keyboard.press("c");
+      await page.getByLabel("聊天消息").waitFor();
+      if ((await page.getByLabel("1 条未读").count()) !== 0) {
+        throw new Error("the unread count stayed after opening the chat");
+      }
     }
     await waitFor("chat and raised hand to reach every peer", async () => {
       const seen = await Promise.all(
@@ -372,6 +384,35 @@ try {
       return counts.every((n) => n === 0);
     });
     process.stderr.write("ok: chat and raised hand reached every peer\n");
+
+    // M toggles the microphone, but not while typing in the chat.
+    await sender.getByLabel("聊天消息").press("m");
+    await sender.getByRole("button", { name: "关麦克风" }).waitFor();
+    await sender.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await sender.keyboard.press("m");
+    await sender.getByRole("button", { name: "开麦克风" }).waitFor();
+    await sender.keyboard.press("m");
+    await sender.getByRole("button", { name: "关麦克风" }).waitFor();
+    // The own camera tile is mirrored; tiles of others are not.
+    const mirrored = await sender.evaluate(() =>
+      [...document.querySelectorAll(".tile video")].map((v) => getComputedStyle(v).transform),
+    );
+    if (
+      mirrored[0] !== "matrix(-1, 0, 0, 1, 0, 0)" ||
+      mirrored.slice(1).some((t) => t !== "none")
+    ) {
+      throw new Error(
+        `video transforms are ${JSON.stringify(mirrored)}, want only the first mirrored`,
+      );
+    }
+    await sender.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await sender.getByRole("button", { name: "复制链接" }).click();
+    await sender.getByText("会议链接已复制").waitFor();
+    const copied = await sender.evaluate(() => navigator.clipboard.readText());
+    if (copied !== `${base}/r/e2e`) {
+      throw new Error(`copied ${JSON.stringify(copied)}, want ${base}/r/e2e`);
+    }
+    process.stderr.write("ok: unread count, shortcuts, mirrored self view, and copied link work\n");
 
     for (let round = 1; round <= 2; round++) {
       await sender.getByRole("button", { name: "共享屏幕" }).click();
