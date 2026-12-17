@@ -46,6 +46,7 @@ func run() error {
 	icePort := flag.Int("ice-port", 17981, "media `port` of the SFU, with -serve")
 	peers := flag.Int("peers", 10, "`number` of participants")
 	layer := flag.String("layer", "low", "simulcast layer every participant receives: low or high")
+	visible := flag.Int("visible", 0, "`number` of other participants' video each one receives, as on a grid page; 0 for all")
 	duration := flag.Duration("duration", 30*time.Second, "how long to measure after everyone receives everyone")
 	flag.Parse()
 	if *serve {
@@ -59,7 +60,7 @@ func run() error {
 	default:
 		return fmt.Errorf("-layer is %q, want low or high", *layer)
 	}
-	return runPeers("ws://"+*httpAddr+"/ws", *peers, want, *duration)
+	return runPeers("ws://"+*httpAddr+"/ws", *peers, want, *visible, *duration)
 }
 
 func runServer(addr string, icePort int) error {
@@ -106,19 +107,21 @@ const (
 type counters struct {
 	videoBytes, videoPackets, audioBytes, audioPackets atomic.Int64
 	tracks                                             atomic.Int64
+	// videos counts the video tracks received, for -visible.
+	videos atomic.Int64
 	// perTrack holds the video bytes received from each publisher, for the histogram.
 	mu       sync.Mutex
 	perTrack map[string]*atomic.Int64
 }
 
-func runPeers(url string, n, layer int, duration time.Duration) error {
+func runPeers(url string, n, layer, visible int, duration time.Duration) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stats := make([]*counters, n)
 	errc := make(chan error, n)
 	for i := range n {
 		stats[i] = &counters{perTrack: map[string]*atomic.Int64{}}
-		go func() { errc <- participant(ctx, url, fmt.Sprintf("load-%d", i), layer, stats[i]) }()
+		go func() { errc <- participant(ctx, url, fmt.Sprintf("load-%d", i), layer, visible, stats[i]) }()
 	}
 
 	// Each participant receives a video and an audio track from every other one.
@@ -225,7 +228,7 @@ func udp4Only() webrtc.SettingEngine {
 
 // participant joins the room "load", publishes, and receives every track at layer until
 // ctx ends.
-func participant(ctx context.Context, url, name string, layer int, c *counters) error {
+func participant(ctx context.Context, url, name string, layer, visible int, c *counters) error {
 	ws, _, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
 		return fmt.Errorf("%s: dial: %w", name, err)
@@ -294,9 +297,15 @@ func participant(ctx context.Context, url, name string, layer int, c *counters) 
 	sub.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		c.tracks.Add(1)
 		isVideo := remote.Kind() == webrtc.RTPCodecTypeVideo
-		if isVideo && layer != 0 {
+		if isVideo {
 			l := layer
-			_ = send(sfu.Message{Type: "layer", ID: remote.StreamID(), Track: remote.ID(), Layer: &l})
+			// Like a grid page, the first visible videos to arrive are shown and the rest paused.
+			if visible > 0 && c.videos.Add(1) > int64(visible) {
+				l = -1
+			}
+			if l != 0 {
+				_ = send(sfu.Message{Type: "layer", ID: remote.StreamID(), Track: remote.ID(), Layer: &l})
+			}
 		}
 		perTrack := &atomic.Int64{}
 		if isVideo {
