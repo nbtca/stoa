@@ -98,7 +98,10 @@ async function stats(page: Page): Promise<Stats> {
       }),
     );
     await context.close();
-    const videoTracks = videos.filter((v) => v.srcObject && v.videoWidth > 0).length;
+    // Tiles on other grid pages receive no video by design, so they count as having it.
+    const videoTracks = videos.filter(
+      (v) => (v.srcObject && v.videoWidth > 0) || v.closest(".grid > div[hidden]"),
+    ).length;
     return { audioTracks: heard.filter(Boolean).length, tiles: videos.length, videoTracks };
   });
 }
@@ -245,6 +248,15 @@ function quietTile(page: Page) {
   return page.locator(".tile", { hasText: "quiet" });
 }
 
+// The quiet peer's row in the participant list, which shows everyone, also people on other
+// grid pages whose tiles are hidden.
+function quietRow(page: Page) {
+  return page
+    .getByRole("complementary", { name: "参会者" })
+    .getByRole("listitem")
+    .filter({ hasText: "quiet" });
+}
+
 let failed = false;
 let browser: Browser | null = null;
 let noUDP: Browser | null = null;
@@ -339,9 +351,10 @@ try {
   // server cannot fall back to the low layer on its own.
   const viewer = pages.at(-1);
   if (viewer) {
+    // Only tiles on the shown grid page receive video.
     const widths = () =>
       viewer.evaluate(() =>
-        [...document.querySelectorAll<HTMLVideoElement>(".tile video")]
+        [...document.querySelectorAll<HTMLVideoElement>(".grid > div:not([hidden]) .tile video")]
           .slice(1)
           .map((v) => v.videoWidth),
       );
@@ -351,7 +364,9 @@ try {
     );
     await viewer.setViewportSize({ width: 800, height: 600 });
     const cssWidths = await viewer.evaluate(() =>
-      [...document.querySelectorAll(".tile video")].slice(1).map((v) => v.clientWidth),
+      [...document.querySelectorAll(".grid > div:not([hidden]) .tile video")]
+        .slice(1)
+        .map((v) => v.clientWidth),
     );
     if (!cssWidths.every((w) => w > 240 && w <= 480)) {
       throw new Error(`small tiles are ${cssWidths.join(", ")} CSS pixels wide, want 241 to 480`);
@@ -382,13 +397,13 @@ try {
     await setHidden(false);
     await waitFor("video to resume once the tab is shown", async () => {
       const decoded = await viewer.evaluate(() =>
-        [...document.querySelectorAll<HTMLVideoElement>(".tile video")]
+        [...document.querySelectorAll<HTMLVideoElement>(".grid > div:not([hidden]) .tile video")]
           .slice(1)
           .map((v) => v.getVideoPlaybackQuality().totalVideoFrames),
       );
       await sleep(500);
       const later = await viewer.evaluate(() =>
-        [...document.querySelectorAll<HTMLVideoElement>(".tile video")]
+        [...document.querySelectorAll<HTMLVideoElement>(".grid > div:not([hidden]) .tile video")]
           .slice(1)
           .map((v) => v.getVideoPlaybackQuality().totalVideoFrames),
       );
@@ -397,6 +412,33 @@ try {
     process.stderr.write(
       `ok: a hidden tab received ${hidden} video packets/s instead of ${shown}, and resumed\n`,
     );
+
+    // With more than a page of people, the grid pages; off-page tiles receive no video but
+    // keep playing their audio.
+    if (want + 1 > 9) {
+      await viewer.setViewportSize({ width: 1280, height: 800 });
+      await viewer.getByRole("navigation", { name: "翻页" }).waitFor();
+      const offPage = () =>
+        viewer.evaluate(() =>
+          [...document.querySelectorAll<HTMLDivElement>(".grid > div[hidden]")].map((d) => ({
+            frames: d.querySelector("video")?.getVideoPlaybackQuality().totalVideoFrames ?? 0,
+            playing: !(d.querySelector("audio")?.paused ?? true),
+          })),
+        );
+      const before = await offPage();
+      await sleep(1500);
+      const after = await offPage();
+      const quiet = after.every((t, i) => t.playing && t.frames - (before[i]?.frames ?? 0) < 3);
+      if (before.length === 0 || !quiet) {
+        throw new Error(`off-page tiles ${JSON.stringify(after)}: want playing with no new frames`);
+      }
+      await viewer.getByRole("button", { name: "下一页" }).click();
+      await viewer.getByText("2 / ").waitFor();
+      await viewer.getByRole("button", { name: "上一页" }).click();
+      process.stderr.write(
+        `ok: the grid paged ${want + 1} tiles; ${after.length} off-page tiles kept audio without video\n`,
+      );
+    }
   }
 
   const [sender, ...receivers] = pages;
@@ -602,7 +644,7 @@ try {
     await switcher.getByLabel("扬声器").selectOption({ label: "Fake Audio Output 1" });
     await waitFor("remote tiles to play through the chosen speaker", () =>
       switcher.evaluate(() => {
-        const remote = [...document.querySelectorAll<HTMLVideoElement>(".tile video")].slice(1);
+        const remote = [...document.querySelectorAll<HTMLAudioElement>(".tile audio")];
         return remote.length > 0 && remote.every((v) => v.sinkId !== "" && v.sinkId !== "default");
       }),
     );
@@ -651,6 +693,9 @@ try {
 
   // Turning both off in the lobby must keep them off on joining, show the others an
   // initial and a muted mark, and be remembered for the next meeting.
+  for (const page of stay) {
+    await page.keyboard.press("p");
+  }
   const quiet = await newPage(browser, "quiet");
   // A steady tone instead of the fake microphone's short beeps, so talking while muted is
   // detected the way continuous speech would be.
@@ -690,7 +735,8 @@ try {
       stay.map(
         async (page) =>
           (await quietTile(page).locator(".avatar").count()) === 1 &&
-          (await quietTile(page).getByRole("img", { name: "麦克风已关闭" }).count()) === 1,
+          (await quietRow(page).getByRole("img", { name: "麦克风已关闭" }).count()) === 1 &&
+          (await quietRow(page).getByRole("img", { name: "摄像头已关闭" }).count()) === 1,
       ),
     );
     return seen.every(Boolean);
@@ -706,7 +752,7 @@ try {
     const seen = await Promise.all(
       stay.map(
         async (page) =>
-          (await quietTile(page).getByRole("img", { name: "麦克风已关闭" }).count()) === 0,
+          (await quietRow(page).getByRole("img", { name: "麦克风已关闭" }).count()) === 0,
       ),
     );
     return seen.every(Boolean);
@@ -718,6 +764,9 @@ try {
     );
     return seen.every(Boolean);
   });
+  for (const page of stay) {
+    await page.keyboard.press("p");
+  }
   await quiet.getByRole("button", { name: "离开" }).click();
   await quiet.reload();
   await quiet.locator(".preview").waitFor();

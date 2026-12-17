@@ -26,6 +26,10 @@ const session = signal<Session | null>(null);
 const joinError = signal<string | null>(null);
 const chatOpen = signal(false);
 const peopleOpen = signal(false);
+/** The grid page being shown, from 0. */
+const gridPage = signal(0);
+// LiveKit and Meet show about this many tiles a page; more makes faces too small to read.
+const tilesPerPage = 9;
 /** Chat messages from others that arrived while the chat was closed. */
 const unread = signal(0);
 /** The tile shown large, by key, or null to follow screen shares. Only this viewer sees it. */
@@ -350,17 +354,14 @@ function Devices({ current }: { current: Session }) {
 
 function Video({
   hidden = false,
-  muted,
   onLayer,
   stream,
 }: {
   hidden?: boolean;
-  muted: boolean;
   onLayer?: ((layer: Layer) => void) | undefined;
   stream: MediaStream | null;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
-  const sink = speaker.value;
   useEffect(() => {
     if (ref.current) {
       ref.current.srcObject = stream;
@@ -368,16 +369,30 @@ function Video({
   }, [stream]);
   useEffect(() => {
     const el = ref.current;
-    if (el && !muted && "setSinkId" in el && el.sinkId !== sink) {
+    return el && onLayer && stream ? watchLayer(el, onLayer) : undefined;
+  }, [onLayer, stream]);
+  // Sound plays through Audio, so hiding or pausing this element never silences anyone.
+  return <video autoPlay hidden={hidden} muted playsInline ref={ref} />;
+}
+
+/** Plays the audio of a remote stream, on the chosen speaker. */
+function Audio({ stream }: { stream: MediaStream | null }) {
+  const ref = useRef<HTMLAudioElement>(null);
+  const sink = speaker.value;
+  const track = stream?.getAudioTracks()[0];
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.srcObject = track ? new MediaStream([track]) : null;
+    }
+  }, [track]);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && "setSinkId" in el && el.sinkId !== sink) {
       // A saved speaker that is no longer plugged in falls back to the default.
       el.setSinkId(sink).catch(() => chooseSpeaker(""));
     }
-  }, [muted, sink]);
-  useEffect(() => {
-    const el = ref.current;
-    return el && onLayer && stream ? watchLayer(el, onLayer) : undefined;
-  }, [onLayer, stream]);
-  return <video autoPlay hidden={hidden} muted={muted} playsInline ref={ref} />;
+  }, [sink]);
+  return <audio autoPlay ref={ref} />;
 }
 
 const graphemes = new Intl.Segmenter();
@@ -424,7 +439,8 @@ function Tile({
     <figure
       className={`tile${screen ? " screen" : ""}${speaking ? " speaking" : ""}${mirror ? " mirror" : ""}`}
     >
-      <Video hidden={!video && !screen} muted={muted} onLayer={onLayer} stream={stream} />
+      <Video hidden={!video && !screen} onLayer={onLayer} stream={stream} />
+      {!muted && <Audio stream={stream} />}
       {!video && !screen && (
         <span aria-hidden="true" className="avatar">
           {initial(label)}
@@ -1076,7 +1092,10 @@ function Meeting({ current }: { current: Session }) {
     tiles.find((t) => t.key.endsWith("-screen") && t.key !== "me-screen")?.key;
   const stage = tiles.find((t) => t.key === stageKey);
   const rest = tiles.filter((t) => t !== stage);
-  const columns = Math.ceil(Math.sqrt(tiles.length));
+  const pages = Math.max(1, Math.ceil(tiles.length / tilesPerPage));
+  const page = Math.min(gridPage.value, pages - 1);
+  const onPage = (i: number) => Math.floor(i / tilesPerPage) === page;
+  const columns = Math.ceil(Math.sqrt(Math.min(tiles.length, tilesPerPage)));
   const joined = current.state.value === "joined";
   const hand = current.hand.value;
   const self = current.self.value;
@@ -1097,9 +1116,36 @@ function Meeting({ current }: { current: Session }) {
         </section>
       ) : (
         <section className="grid" style={{ "--columns": columns }}>
-          {tiles.map((t) => (
-            <div key={t.key}>{t.node}</div>
+          {/* Tiles on other pages stay mounted, hidden, so their audio keeps playing;
+              being hidden pauses their video. */}
+          {tiles.map((t, i) => (
+            <div hidden={!onPage(i)} key={t.key}>
+              {t.node}
+            </div>
           ))}
+          {pages > 1 && (
+            <nav aria-label="翻页" className="pager">
+              <button
+                aria-label="上一页"
+                disabled={page === 0}
+                onClick={() => (gridPage.value = page - 1)}
+                type="button"
+              >
+                ‹
+              </button>
+              <span>
+                {page + 1} / {pages}
+              </span>
+              <button
+                aria-label="下一页"
+                disabled={page === pages - 1}
+                onClick={() => (gridPage.value = page + 1)}
+                type="button"
+              >
+                ›
+              </button>
+            </nav>
+          )}
         </section>
       )}
       <MutedTalkNotice current={current} />

@@ -295,6 +295,38 @@ button:disabled {
   background: #000;
 }
 
+.grid > div[hidden] {
+  display: none;
+}
+
+.grid {
+  position: relative;
+}
+
+.pager {
+  position: absolute;
+  left: 50%;
+  bottom: 0.75rem;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.6);
+  color: #fff;
+  font-size: 0.85rem;
+  transform: translateX(-50%);
+}
+
+.pager button {
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.15);
+}
+
 .grid > div,
 .stage,
 .strip > div {
