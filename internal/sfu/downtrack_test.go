@@ -189,3 +189,31 @@ func TestDownTrackPausesAndResumesAtKeyframe(t *testing.T) {
 		t.Errorf("sent %v, want %v: resuming must continue the numbering", sink.seqs, want)
 	}
 }
+
+// The publisher must send the low layer while anyone watches, the high layer only while
+// someone asks for it, and nothing when everyone has paused the track.
+func TestTrackDemand(t *testing.T) {
+	tr := &track{kind: webrtc.RTPCodecTypeVideo}
+	a := newDownTrack("v", "s", vp8Codec, layerLow, nil, nil)
+	b := newDownTrack("v", "s", vp8Codec, layerLow, nil, nil)
+	tr.downs = []*downTrack{a, b}
+	tests := []struct {
+		a, b int
+		want [numLayers]bool
+	}{
+		{layerLow, layerLow, [numLayers]bool{true, false}},
+		{layerLow, layerHigh, [numLayers]bool{true, true}},
+		{layerPaused, layerHigh, [numLayers]bool{true, true}},
+		{layerPaused, layerPaused, [numLayers]bool{false, false}},
+	}
+	for _, tt := range tests {
+		a.setLayer(tt.a)
+		b.setLayer(tt.b)
+		if got := tr.demand(); got != tt.want {
+			t.Errorf("layers %d and %d: demand %v, want %v", tt.a, tt.b, got, tt.want)
+		}
+	}
+	if got := (&track{kind: webrtc.RTPCodecTypeVideo}).demand(); got != [numLayers]bool{} {
+		t.Errorf("a track nobody receives has demand %v, want none", got)
+	}
+}

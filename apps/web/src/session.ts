@@ -85,6 +85,7 @@ type ServerMessage =
   | { type: "chat"; id: string; name: string; text: string }
   | { type: "hand"; id: string; hand: boolean }
   | { type: "state"; id: string; micOff: boolean; cameraOff: boolean }
+  | { type: "layers"; track: string; layers: Array<boolean> }
   | { type: "error"; error: string };
 
 type ClientMessage =
@@ -171,6 +172,9 @@ export class Session {
   // The layer each peer's camera tile needs, kept until the peer's video track exists.
   #layers = new Map<string, Layer>();
   #screenSenders: Array<RTCRtpSender> = [];
+  // Senders by the track ID the server knows them by: the track's ID when this connection
+  // was made. Switching a device replaces the track but keeps that ID on the server.
+  #senders = new Map<string, RTCRtpSender>();
   // One publisher offer is outstanding at a time; changes made meanwhile trigger one more.
   #offering = false;
   #reoffer = false;
@@ -195,12 +199,13 @@ export class Session {
     this.#reoffer = false;
     this.#pub = new RTCPeerConnection();
     this.#sub = new RTCPeerConnection();
+    this.#senders.clear();
     for (const track of this.#local.getTracks()) {
       const init: RTCRtpTransceiverInit = { direction: "sendonly", streams: [this.#local] };
       if (track.kind === "video" && simulcast) {
         init.sendEncodings = cameraEncodings;
       }
-      this.#pub.addTransceiver(track, init);
+      this.#senders.set(track.id, this.#pub.addTransceiver(track, init).sender);
     }
     this.#screenSenders = [];
     const screen = this.screen.value;
@@ -458,6 +463,30 @@ export class Session {
     this.#sendState();
   }
 
+  // Turns off simulcast encodings nobody receives, so the browser stops encoding and
+  // uploading them. Chrome starts a reactivated encoding with a keyframe.
+  async #setActiveLayers(trackId: string, layers: Array<boolean>) {
+    const sender = this.#senders.get(trackId);
+    if (!sender || !simulcast) {
+      return;
+    }
+    const params = sender.getParameters();
+    if (params.encodings.length !== layers.length) {
+      return;
+    }
+    let changed = false;
+    params.encodings.forEach((encoding, i) => {
+      const active = layers[i] ?? true;
+      if (encoding.active !== active) {
+        encoding.active = active;
+        changed = true;
+      }
+    });
+    if (changed) {
+      await sender.setParameters(params).catch(() => undefined);
+    }
+  }
+
   #sendState() {
     if (this.state.value === "joined") {
       this.#send({ type: "state", micOff: !this.mic.value, cameraOff: !this.camera.value });
@@ -565,6 +594,9 @@ export class Session {
           this.setMic(false);
           this.notice.value = `${message.name} 关闭了你的麦克风`;
         }
+        break;
+      case "layers":
+        void this.#setActiveLayers(message.track, message.layers);
         break;
       case "state":
         this.#updatePeer(message.id, (peer) => ({

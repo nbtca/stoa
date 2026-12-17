@@ -142,6 +142,26 @@ async function videoPacketRate(page: Page): Promise<number> {
   return ((await videoPacketsReceived(page)) - before) / 2;
 }
 
+// Bytes per second each of a page's camera encodings sends, by rid, measured over 2 s.
+async function encodingRates(page: Page): Promise<Record<string, number>> {
+  const sample = () =>
+    page.evaluate(async () => {
+      const out: Record<string, number> = {};
+      for (const report of (await window.stoaConnections?.[0]?.getStats())?.values() ?? []) {
+        if (report.type === "outbound-rtp" && report.kind === "video" && report.rid) {
+          out[report.rid] = report.bytesSent;
+        }
+      }
+      return out;
+    });
+  const before = await sample();
+  await sleep(2000);
+  const after = await sample();
+  return Object.fromEntries(
+    Object.entries(after).map(([rid, bytes]) => [rid, (bytes - (before[rid] ?? 0)) / 2]),
+  );
+}
+
 // Audio RTP packets per second that a page publishes, measured over 2 s.
 async function audioPacketRate(page: Page): Promise<number> {
   const before = await audioPacketsSent(page);
@@ -389,6 +409,28 @@ try {
       (await widths()).every((w) => w === 160),
     );
     process.stderr.write(`ok: tiles switched from 640 to 160 pixels wide on a 2x screen\n`);
+
+    // With every viewer's tiles small, nobody receives the high layer, so publishers stop
+    // encoding it, and start again when a tile grows.
+    for (const page of pages) {
+      await page.setViewportSize({ width: 800, height: 600 });
+    }
+    const publisher = pages[0];
+    if (publisher) {
+      await waitFor("publishers to stop sending the unwatched high layer", async () => {
+        const rates = await encodingRates(publisher);
+        return (rates.h ?? 0) < 1000 && (rates.l ?? 0) > 5000;
+      });
+      await viewer.setViewportSize({ width: 2400, height: 1600 });
+      await waitFor("the high layer to resume once a tile grows", async () => {
+        const rates = await encodingRates(publisher);
+        return (rates.h ?? 0) > 20_000;
+      });
+      for (const page of pages) {
+        await page.setViewportSize({ width: 1280, height: 720 });
+      }
+      process.stderr.write("ok: the high layer stopped while nobody watched it, and resumed\n");
+    }
 
     // A hidden tab receives no video, and gets it back within seconds of being shown.
     const shown = await videoPacketRate(viewer);

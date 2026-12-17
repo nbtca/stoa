@@ -17,6 +17,9 @@ import (
 
 const (
 	writeTimeout = 5 * time.Second
+	// layerSettle is how long after publishing a track the server first tells the
+	// publisher which layers anyone receives.
+	layerSettle = 2 * time.Second
 	// maxTracks bounds what one participant can publish: camera, microphone, and screen share with audio.
 	maxTracks = 4
 	// maxCloseReason is the room left for a reason in a WebSocket close frame (RFC 6455 section 5.5).
@@ -457,6 +460,10 @@ func (p *participant) onTrack(remote *webrtc.TrackRemote) {
 	}()
 	if !existing {
 		p.room.q.push(func() { p.room.publish(t) })
+		// Someone alone in a room, or whom nobody watches, need not send video. Waiting
+		// lets the people already there subscribe first, so their video does not stop
+		// and start again.
+		time.AfterFunc(layerSettle, t.demandChanged)
 	}
 }
 
@@ -500,9 +507,24 @@ func (p *participant) setLayer(owner, trackID string, layer int) {
 	for t, sub := range p.subs {
 		if t.owner.id == owner && t.id == trackID {
 			sub.down.setLayer(layer)
+			t.demandChanged()
 			return
 		}
 	}
+}
+
+// sendLayers tells this participant's client which layers of its track t anyone
+// receives, when that changed since it was last told.
+func (p *participant) sendLayers(t *track) {
+	if p.closed {
+		return
+	}
+	on := t.demand()
+	if t.toldLayers && on == t.sentLayers {
+		return
+	}
+	t.sentLayers, t.toldLayers = on, true
+	p.send(Message{Type: "layers", Track: t.id, Layers: on[:]})
 }
 
 // offer sends a new subscriber offer, or defers it until the outstanding one is answered.

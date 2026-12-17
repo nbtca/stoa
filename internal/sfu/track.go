@@ -60,6 +60,10 @@ type track struct {
 	// rings keeps each layer's latest packets for retransmission to any subscriber.
 	rings [numLayers]packetRing
 
+	// sentLayers is the demand last told to the publisher, owned by the owner's goroutine.
+	sentLayers [numLayers]bool
+	toldLayers bool
+
 	pli [numLayers]throttle
 	// lastPacket holds, per layer, the Unix nanoseconds of the latest packet read.
 	lastPacket [numLayers]atomic.Int64
@@ -111,6 +115,34 @@ func (t *track) addDown(d *downTrack) {
 	t.mu.Lock()
 	t.downs = append(t.downs[:len(t.downs):len(t.downs)], d)
 	t.mu.Unlock()
+	t.demandChanged()
+}
+
+// demand reports which layers some subscriber receives. The low layer stays on while
+// anyone receives any, as the fallback when the high one stalls.
+func (t *track) demand() [numLayers]bool {
+	var on [numLayers]bool
+	t.mu.RLock()
+	downs := t.downs
+	t.mu.RUnlock()
+	for _, d := range downs {
+		switch w := d.wanted(); {
+		case w == layerPaused:
+		case w >= layerLow:
+			on[layerLow] = true
+			on[w] = true
+		}
+	}
+	return on
+}
+
+// demandChanged asks the publisher's goroutine to tell its client which layers to send.
+func (t *track) demandChanged() {
+	if t.kind != webrtc.RTPCodecTypeVideo {
+		return
+	}
+	owner := t.owner
+	owner.q.push(func() { owner.sendLayers(t) })
 }
 
 func (t *track) removeDown(d *downTrack) {
@@ -123,6 +155,7 @@ func (t *track) removeDown(d *downTrack) {
 	}
 	t.downs = downs
 	t.mu.Unlock()
+	t.demandChanged()
 }
 
 // forward reads one encoding until it ends and writes each packet to every subscriber,

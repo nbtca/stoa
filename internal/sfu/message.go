@@ -40,9 +40,13 @@ type Message struct {
 	Hand *bool `json:"hand,omitempty"`
 	// MicOff and CameraOff, in a join or state message, say whether the participant
 	// named by ID has turned off their microphone or camera. A join without them means on.
-	MicOff    *bool  `json:"micOff,omitempty"`
-	CameraOff *bool  `json:"cameraOff,omitempty"`
-	Error     string `json:"error,omitempty"`
+	MicOff    *bool `json:"micOff,omitempty"`
+	CameraOff *bool `json:"cameraOff,omitempty"`
+	// Layers, in a layers message to a publisher, says per simulcast layer of the video
+	// track named by Track whether anyone receives it, lowest first. The publisher stops
+	// encoding the others.
+	Layers []bool `json:"layers,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 // PeerInfo describes another participant in the room.

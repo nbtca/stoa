@@ -100,6 +100,13 @@ func (d *downTrack) setLayer(layer int) {
 	d.mu.Unlock()
 }
 
+// wanted reports the layer the subscriber asked for, or layerPaused.
+func (d *downTrack) wanted() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.want
+}
+
 // layer reports the layer this subscriber is receiving or switching to, or layerPaused.
 func (d *downTrack) layer() int {
 	d.mu.Lock()
