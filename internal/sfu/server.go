@@ -98,7 +98,7 @@ func NewServer(cfg Config) (*Server, error) {
 		_ = udp.Close()
 		return nil, fmt.Errorf("listen on TCP port %d: %w", cfg.ICEPort, err)
 	}
-	udpMux := webrtc.NewICEUDPMux(nil, udp)
+	udpMux := webrtc.NewICEUDPMux(nil, mediaConn(udp))
 	tcpMux := ice.NewTCPMuxDefault(ice.TCPMuxParams{
 		Listener:       tcp,
 		ReadBufferSize: tcpReadBuffer,
