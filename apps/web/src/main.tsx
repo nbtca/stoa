@@ -32,6 +32,16 @@ const gridPage = signal(0);
 const tilesPerPage = 9;
 /** Chat messages from others that arrived while the chat was closed. */
 const unread = signal(0);
+/** The browser refused to play sound until the person interacts with the page. */
+const audioBlocked = signal(false);
+
+function unblockAudio() {
+  for (const el of document.querySelectorAll<HTMLAudioElement>(".tile audio")) {
+    void el.play().catch(() => undefined);
+  }
+  audioBlocked.value = false;
+}
+
 /** The tile shown large, by key, or null to follow screen shares. Only this viewer sees it. */
 const pinned = signal<string | null>(null);
 
@@ -381,8 +391,18 @@ function Audio({ stream }: { stream: MediaStream | null }) {
   const sink = speaker.value;
   const track = stream?.getAudioTracks()[0];
   useEffect(() => {
-    if (ref.current) {
-      ref.current.srcObject = track ? new MediaStream([track]) : null;
+    const el = ref.current;
+    if (!el) {
+      return;
+    }
+    el.srcObject = track ? new MediaStream([track]) : null;
+    // Setting srcObject on an element that already autoplayed does not always restart it.
+    if (track) {
+      el.play().catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === "NotAllowedError") {
+          audioBlocked.value = true;
+        }
+      });
     }
   }, [track]);
   useEffect(() => {
@@ -1149,6 +1169,14 @@ function Meeting({ current }: { current: Session }) {
         </section>
       )}
       <MutedTalkNotice current={current} />
+      {audioBlocked.value && (
+        <div className="muted-talk" role="alert">
+          浏览器暂停了声音
+          <button onClick={unblockAudio} type="button">
+            播放声音
+          </button>
+        </div>
+      )}
       {chatOpen.value && <Chat current={current} />}
       {peopleOpen.value && <People current={current} />}
       {devicesOpen.value && <Devices current={current} />}
