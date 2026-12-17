@@ -23,7 +23,7 @@ Open <http://localhost:8080>, sign in, and create a room. Signing in locally nee
 
 Browsers allow camera access only on `https://` pages and on `localhost`. In production, put Stoa behind a TLS reverse proxy, run it with `-origin https://meet.m1ng.space`, and open port 7881 for media over both UDP and TCP.
 
-Stoa keeps created rooms in `rooms.json`, the key that signs session cookies in `session.key`, and recordings under `recordings/<room>/<meeting>/`, all in the `-data` directory. Back up that directory; losing `session.key` signs everyone out. Recordings stay until the room's creator deletes them, and an hour of one person speaking takes about 15 MB.
+Stoa keeps created rooms in `rooms.json`, the key that signs session cookies in `session.key`, and recordings under `recordings/<room>/<meeting>/`, all in the `-data` directory. Back up that directory; losing `session.key` signs everyone out. Recordings stay until the room's creator deletes them, and an hour of one person speaking takes at most about 30 MB.
 
 ## Server flags
 

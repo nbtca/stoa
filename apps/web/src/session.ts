@@ -1,4 +1,5 @@
 import { type Signal, signal } from "@preact/signals";
+import { withOpusParams } from "./sdp.ts";
 
 import type { Layer } from "./layers.ts";
 
@@ -52,20 +53,10 @@ const cameraEncodings: Array<RTCRtpEncodingParameters> = [
   { rid: "h", maxBitrate: 1_200_000 },
 ];
 
-// Text stays sharp at 15 fps, and every viewer receives this stream, so it is capped to
-// what the server can send to a room. Without a cap Chrome spends up to 2.5 Mbit/s.
-const screenEncoding: RTCRtpEncodingParameters = { maxBitrate: 1_500_000, maxFramerate: 15 };
-
-// Chrome sends Opus with discontinuous transmission, about one packet per 400 ms of silence
-// instead of 50 a second, only when the answer asks for it. pion copies the offer's
-// parameters into its answer, so the server cannot ask.
-function withDTX(sdp: string): string {
-  const opus = /^a=rtpmap:(\d+) opus\/48000/im.exec(sdp)?.[1];
-  if (!opus) {
-    return sdp;
-  }
-  return sdp.replaceAll(new RegExp(`^(a=fmtp:${opus} (?!.*usedtx).*?)\r?$`, "gm"), "$1;usedtx=1");
-}
+// The server lets one person share at a time, so a room has one screen stream and every
+// viewer gets a copy of it. This caps the copy. The "detail" content hint makes Chrome keep
+// the resolution and drop frames first when the network is short.
+const screenEncoding: RTCRtpEncodingParameters = { maxBitrate: 3_000_000, maxFramerate: 30 };
 
 type ServerMessage =
   | {
@@ -79,6 +70,8 @@ type ServerMessage =
     }
   | { type: "peer-joined"; id: string; name: string; peer: PeerInfo }
   | { type: "mute"; id: string; name: string }
+  | { type: "share-denied"; name: string }
+  | { type: "stop-share"; id: string; name: string }
   | { type: "peer-left"; id: string }
   | { type: "offer"; target: "sub"; sdp: string }
   | { type: "answer"; target: "pub"; sdp: string }
@@ -105,6 +98,7 @@ type ClientMessage =
   | { type: "hand"; hand: boolean }
   | { type: "mute"; id: string }
   | { type: "remove"; id: string }
+  | { type: "stop-share" }
   | { type: "end" };
 
 // The server ends a session with these reasons; anything else is shown as it is.
@@ -333,9 +327,29 @@ export class Session {
     }
   }
 
+  /** Someone else who is sharing a screen. The server allows one at a time. */
+  sharer(): Peer | undefined {
+    for (const peer of this.peers.value.values()) {
+      if (peer.screen) {
+        return peer;
+      }
+    }
+    return undefined;
+  }
+
+  /** Asks whoever is sharing a screen to stop. Only the moderator may. */
+  stopShare() {
+    this.#send({ type: "stop-share" });
+  }
+
   /** Asks the browser for a screen, window, or tab and publishes it. Rejects if the user cancels. */
   async shareScreen() {
     if (this.screen.value) {
+      return;
+    }
+    const other = this.sharer();
+    if (other) {
+      this.notice.value = `${other.name} 正在共享屏幕`;
       return;
     }
     const stream = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: true });
@@ -384,6 +398,21 @@ export class Session {
       this.#sources.delete(track.id);
     }
     this.#offer();
+  }
+
+  // The mids of the screen sound, which gets a higher bit rate than the microphone.
+  #screenAudioMids(): Set<string> {
+    const mids = new Set<string>();
+    for (const transceiver of this.#pub.getTransceivers()) {
+      if (
+        transceiver.mid !== null &&
+        transceiver.receiver.track.kind === "audio" &&
+        this.#screenSenders.includes(transceiver.sender)
+      ) {
+        mids.add(transceiver.mid);
+      }
+    }
+    return mids;
   }
 
   #offer() {
@@ -564,7 +593,10 @@ export class Session {
         break;
       }
       case "answer":
-        await this.#pub.setRemoteDescription({ type: "answer", sdp: withDTX(message.sdp) });
+        await this.#pub.setRemoteDescription({
+          type: "answer",
+          sdp: withOpusParams(message.sdp, this.#screenAudioMids()),
+        });
         this.#offering = false;
         if (this.#reoffer) {
           this.#reoffer = false;
@@ -593,6 +625,20 @@ export class Session {
         if (this.mic.value) {
           this.setMic(false);
           this.notice.value = `${message.name} 关闭了你的麦克风`;
+        }
+        break;
+      case "share-denied":
+        // The server did not take the offer: undo it and drop the screen.
+        this.#offering = false;
+        this.#reoffer = false;
+        await this.#pub.setLocalDescription({ type: "rollback" });
+        this.stopScreen();
+        this.notice.value = `${message.name} 正在共享屏幕`;
+        break;
+      case "stop-share":
+        if (this.screen.value) {
+          this.stopScreen();
+          this.notice.value = `${message.name} 停止了你的屏幕共享`;
         }
         break;
       case "layers":

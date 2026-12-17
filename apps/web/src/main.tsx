@@ -1350,11 +1350,17 @@ function Meeting({ current }: { current: Session }) {
           <button
             aria-pressed={current.screen.value !== null}
             className="secondary"
-            disabled={!joined}
+            disabled={!joined || (!current.screen.value && current.sharer() !== undefined)}
             onClick={() => (current.screen.value ? current.stopScreen() : shareScreen(current))}
+            title={current.sharer() ? `${current.sharer()?.name} 正在共享屏幕` : undefined}
             type="button"
           >
             {current.screen.value ? "停止共享" : "共享屏幕"}
+          </button>
+        )}
+        {self?.moderator && current.sharer() && (
+          <button className="secondary" onClick={() => current.stopShare()} type="button">
+            停止 {current.sharer()?.name} 的共享
           </button>
         )}
         <button
