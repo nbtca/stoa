@@ -1,8 +1,10 @@
 package sfu
 
 import (
+	"bytes"
 	"testing"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
@@ -44,7 +46,7 @@ func vp8Key(pid uint16) (*vp8Descriptor, []byte) {
 // publisher without simulcast, must get the low layer instead of nothing.
 func TestDownTrackFallsBackToLiveLayer(t *testing.T) {
 	sink := &packetSink{}
-	d := newDownTrack("v", "s", vp8Codec, layerLow)
+	d := newDownTrack("v", "s", vp8Codec, layerLow, nil)
 	d.stream = sink
 	d.setLayer(layerHigh)
 	vp8, payload := vp8Key(1)
@@ -66,5 +68,78 @@ func TestDownTrackFallsBackToLiveLayer(t *testing.T) {
 	}
 	if got := sink.seqs[len(sink.seqs)-1]; len(sink.seqs) != 2 || got != 11 {
 		t.Errorf("after the high layer's keyframe, sent %v, want the switch to continue at seq 11", sink.seqs)
+	}
+}
+
+type recordedPacket struct {
+	hdr     rtp.Header
+	payload []byte
+}
+
+type recordingStream struct{ pkts []recordedPacket }
+
+func (s *recordingStream) WriteRTP(h *rtp.Header, b []byte) (int, error) {
+	s.pkts = append(s.pkts, recordedPacket{*h, bytes.Clone(b)})
+	return len(b), nil
+}
+
+func (s *recordingStream) Write(b []byte) (int, error) { return len(b), nil }
+
+// A subscriber that reports a packet lost must get it again exactly as first sent,
+// rewritten sequence number and PictureID included, from the track's shared buffer.
+func TestDownTrackResendsLostPacket(t *testing.T) {
+	var rings [numLayers]packetRing
+	sink := &recordingStream{}
+	d := newDownTrack("v", "s", vp8Codec, layerLow, &rings)
+	d.stream = sink
+	both := [numLayers]bool{true, true}
+	// X=1 S=1, I=1 with a long PictureID, then P=0: a keyframe.
+	send := func(layer int, seq uint16, pid uint16, key bool) {
+		payload := []byte{0x90, 0x80, 0x80 | byte(pid>>8), byte(pid), 0x01}
+		if key {
+			payload[4] = 0x00
+		}
+		vp8, keyframe, _ := parseVP8(payload)
+		rings[layer].add(seq, false, payload)
+		if _, err := d.write(layer, &rtp.Header{SequenceNumber: seq, Timestamp: uint32(seq) * 3000}, payload, &vp8, keyframe, both); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(layerLow, 100, 7, true)
+	send(layerLow, 101, 8, false)
+	// Switch to the high layer, so its packets are renumbered to follow the low layer's.
+	d.setLayer(layerHigh)
+	send(layerHigh, 5000, 900, true)
+	send(layerHigh, 5001, 901, false)
+	if len(sink.pkts) != 4 {
+		t.Fatalf("sent %d packets, want 4", len(sink.pkts))
+	}
+	lost := sink.pkts[3]
+
+	d.resend([]rtcp.NackPair{{PacketID: lost.hdr.SequenceNumber}})
+	if len(sink.pkts) != 5 {
+		t.Fatalf("after a NACK, sent %d packets, want 5", len(sink.pkts))
+	}
+	again := sink.pkts[4]
+	if again.hdr.SequenceNumber != lost.hdr.SequenceNumber || again.hdr.Timestamp != lost.hdr.Timestamp {
+		t.Errorf("resent seq %d ts %d, want seq %d ts %d", again.hdr.SequenceNumber, again.hdr.Timestamp, lost.hdr.SequenceNumber, lost.hdr.Timestamp)
+	}
+	if !bytes.Equal(again.payload, lost.payload) {
+		t.Errorf("resent payload %x, want %x", again.payload, lost.payload)
+	}
+
+	// A second NACK crossing the first on the wire must not send the packet twice.
+	d.resend([]rtcp.NackPair{{PacketID: lost.hdr.SequenceNumber}})
+	if len(sink.pkts) != 5 {
+		t.Errorf("a repeated NACK right away resent the packet again")
+	}
+
+	// A packet no longer in the buffer is not resent.
+	for seq := uint16(102); seq < 102+ringSize; seq++ {
+		rings[layerLow].add(seq, false, []byte{0x10, 0x01})
+	}
+	d.resend([]rtcp.NackPair{{PacketID: sink.pkts[1].hdr.SequenceNumber}})
+	if len(sink.pkts) != 5 {
+		t.Errorf("resent a packet older than the buffer holds")
 	}
 }

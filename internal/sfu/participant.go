@@ -450,7 +450,7 @@ func (p *participant) subscribe(t *track) {
 		return
 	}
 	// Start everyone on the low layer; the client asks for more once it knows the tile size.
-	d := newDownTrack(t.id, streamID(t.owner.id, t.source), t.codec, layerLow)
+	d := newDownTrack(t.id, streamID(t.owner.id, t.source), t.codec, layerLow, t.retransmitRings())
 	sender, err := p.sub.AddTrack(d)
 	if err != nil {
 		p.fail(err)

@@ -53,6 +53,9 @@ type track struct {
 	// downs is replaced, never modified, so readers can range over a snapshot without the lock.
 	downs []*downTrack
 
+	// rings keeps each layer's latest packets for retransmission to any subscriber.
+	rings [numLayers]packetRing
+
 	pli [numLayers]throttle
 	// lastPacket holds, per layer, the Unix nanoseconds of the latest packet read.
 	lastPacket [numLayers]atomic.Int64
@@ -84,6 +87,14 @@ func pickLayer(want int, live [numLayers]bool) int {
 		}
 	}
 	return want
+}
+
+// retransmitRings returns the retransmission buffers for subscribers of a video track, nil for audio.
+func (t *track) retransmitRings() *[numLayers]packetRing {
+	if t.kind != webrtc.RTPCodecTypeVideo {
+		return nil
+	}
+	return &t.rings
 }
 
 func (t *track) addLayer(layer int, remote *webrtc.TrackRemote) {
@@ -145,6 +156,9 @@ func (t *track) forward(layer int, remote *webrtc.TrackRemote, sink Sink) {
 		if ok && sink != nil {
 			sink.Write(pkt.SequenceNumber, pkt.Timestamp, pkt.Payload)
 		}
+		if ok && video {
+			t.rings[layer].add(pkt.SequenceNumber, pkt.Marker, pkt.Payload)
+		}
 		if !ok {
 			// Padding-only packets probe bandwidth and carry no media.
 			for _, d := range downs {
@@ -188,8 +202,8 @@ func (t *track) sendPLI(layer int) {
 	}
 }
 
-// readFeedback drains RTCP from one subscriber's sender and relays keyframe requests
-// for the layer that subscriber is receiving or waiting for.
+// readFeedback drains RTCP from one subscriber's sender, answers its NACKs, and relays
+// keyframe requests for the layer that subscriber is receiving or waiting for.
 func (t *track) readFeedback(d *downTrack, sender *webrtc.RTPSender) {
 	for {
 		pkts, _, err := sender.ReadRTCP()
@@ -197,9 +211,11 @@ func (t *track) readFeedback(d *downTrack, sender *webrtc.RTPSender) {
 			return
 		}
 		for _, pkt := range pkts {
-			switch pkt.(type) {
+			switch pkt := pkt.(type) {
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 				t.requestKeyframe(d.layer())
+			case *rtcp.TransportLayerNack:
+				d.resend(pkt.Nacks)
 			}
 		}
 	}

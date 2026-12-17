@@ -152,8 +152,6 @@ func (s *Server) ICETCPAddr() net.Addr { return s.tcp.Addr() }
 // Close stops media transport. Open peer connections fail afterwards.
 func (s *Server) Close() error { return errors.Join(s.udpMux.Close(), s.tcpMux.Close()) }
 
-const nackHistory = 512
-
 func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
 	codecs := []struct {
@@ -183,13 +181,16 @@ func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrt
 	}
 
 	ir := &interceptor.Registry{}
-	// Each outgoing video stream keeps this many packets for retransmission, in 1460-byte
-	// buffers whatever the packet size. 512 packets hold about 3.5 s of the 1.2 Mbit/s camera
-	// layer, far longer than a retransmission stays useful; the default of 1024 doubles
-	// memory.
-	if err := webrtc.ConfigureNackWithOptions(m, ir, nil, nack.ResponderSize(nackHistory)); err != nil {
+	// The generator asks publishers to resend lost packets. Subscribers' NACKs are answered
+	// by downTrack.resend from one buffer per received encoding: pion's responder keeps a
+	// 1460-byte copy of each packet per subscriber, most of the server's memory.
+	m.RegisterFeedback(webrtc.RTCPFeedback{Type: "nack"}, webrtc.RTPCodecTypeVideo)
+	m.RegisterFeedback(webrtc.RTCPFeedback{Type: "nack", Parameter: "pli"}, webrtc.RTPCodecTypeVideo)
+	generator, err := nack.NewGeneratorInterceptor()
+	if err != nil {
 		return nil, fmt.Errorf("configure NACK: %w", err)
 	}
+	ir.Add(generator)
 	if err := webrtc.ConfigureRTCPReports(ir); err != nil {
 		return nil, fmt.Errorf("configure RTCP reports: %w", err)
 	}

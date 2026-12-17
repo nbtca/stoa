@@ -3,7 +3,9 @@ package sfu
 import (
 	"errors"
 	"sync"
+	"time"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
@@ -27,12 +29,33 @@ type downTrack struct {
 	hdr  rtp.Header
 	// payload holds a rewritten VP8 descriptor plus payload when PictureIDs change.
 	payload [maxPayloadSize]byte
+	// rings holds the received packets of each layer for retransmission, nil for audio.
+	rings *[numLayers]packetRing
+	// sent maps each outgoing sequence number to the packet it came from, by sequence number modulo ringSize.
+	sent [ringSize]sentPacket
 }
+
+// sentPacket records how one outgoing packet was rewritten, so it can be sent again.
+type sentPacket struct {
+	valid bool
+	src   int
+	seq   uint16
+	// srcSeq is the packet's sequence number in layer src.
+	srcSeq uint16
+	ts     uint32
+	pid    uint16
+	tl0    uint8
+	// resent is the Unix nanoseconds of the latest retransmission.
+	resent int64
+}
+
+// minResendGap stops a packet from being sent twice for NACKs that cross on the wire.
+const minResendGap = 20 * time.Millisecond
 
 const maxPayloadSize = 1500
 
-func newDownTrack(id, streamID string, codec webrtc.RTPCodecCapability, layer int) *downTrack {
-	return &downTrack{id: id, streamID: streamID, codec: codec, want: layer, rw: rewriter{target: layer}}
+func newDownTrack(id, streamID string, codec webrtc.RTPCodecCapability, layer int, rings *[numLayers]packetRing) *downTrack {
+	return &downTrack{id: id, streamID: streamID, codec: codec, want: layer, rw: rewriter{target: layer}, rings: rings}
 }
 
 func (d *downTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
@@ -117,6 +140,42 @@ func (d *downTrack) write(src int, hdr *rtp.Header, payload []byte, vp8 *vp8Desc
 		vp8.rewrite(d.payload[:n], o.pid, o.tl0)
 		payload = d.payload[:n]
 	}
+	if d.rings != nil {
+		d.sent[o.seq%ringSize] = sentPacket{valid: true, src: src, seq: o.seq, srcSeq: hdr.SequenceNumber, ts: o.ts, pid: o.pid, tl0: o.tl0}
+	}
 	_, err = d.stream.WriteRTP(&d.hdr, payload)
 	return waiting, err
+}
+
+// resend sends again the packets a subscriber reported lost, when they are still kept.
+func (d *downTrack) resend(nacks []rtcp.NackPair) {
+	if d.rings == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stream == nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	for _, pair := range nacks {
+		pair.Range(func(seq uint16) bool {
+			s := &d.sent[seq%ringSize]
+			if !s.valid || s.seq != seq || now-s.resent < int64(minResendGap) {
+				return true
+			}
+			payload, marker, ok := d.rings[s.src].get(s.srcSeq, d.payload[:])
+			if !ok {
+				return true
+			}
+			if vp8, _, ok := parseVP8(payload); ok {
+				vp8.rewrite(payload, s.pid, s.tl0)
+			}
+			s.resent = now
+			d.hdr = rtp.Header{Version: 2, Marker: marker, PayloadType: d.pt, SequenceNumber: seq, Timestamp: s.ts, SSRC: d.ssrc}
+			// A failed write means the connection is closing.
+			_, _ = d.stream.WriteRTP(&d.hdr, payload)
+			return true
+		})
+	}
 }
