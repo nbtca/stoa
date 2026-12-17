@@ -149,7 +149,7 @@ func parseClientMessage(data []byte) (Message, error) {
 		if m.ID == "" {
 			return m, fmt.Errorf("%s needs the id of a participant", m.Type)
 		}
-	case "end":
+	case "end", "stop-share":
 	default:
 		return m, fmt.Errorf("unknown message type %q", m.Type)
 	}

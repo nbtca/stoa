@@ -20,6 +20,7 @@ func TestParseClientMessageAccepts(t *testing.T) {
 		{"mute", `{"type":"mute","id":"x"}`},
 		{"remove", `{"type":"remove","id":"x"}`},
 		{"end", `{"type":"end"}`},
+		{"stop-share", `{"type":"stop-share"}`},
 		{"offer with sources", `{"type":"offer","target":"pub","sdp":"v=0","sources":{"a":"camera","b":"screen","c":"screen-audio","d":"microphone"}}`},
 	}
 	for _, tt := range tests {

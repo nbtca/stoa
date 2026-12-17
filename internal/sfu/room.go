@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,6 +21,13 @@ type Room struct {
 	tracks    map[*participant][]*track
 	hands     map[*participant]struct{}
 	media     map[*participant]mediaState
+
+	// share guards sharer and sharerName. Unlike the rest of the room, a participant reads
+	// them from its own goroutine while handling an offer, so a second screen share is
+	// refused before the offer is applied.
+	share      sync.Mutex
+	sharer     *participant
+	sharerName string
 }
 
 // mediaState is what a participant has turned off. The zero value is both on.
@@ -93,6 +101,7 @@ func (r *Room) leave(p *participant) {
 	delete(r.peers, p)
 	delete(r.hands, p)
 	delete(r.media, p)
+	r.setScreen(p, false)
 	for _, t := range r.tracks[p] {
 		r.broadcast(p, func(other *participant) { other.unsubscribe(t) })
 	}
@@ -174,6 +183,17 @@ func (r *Room) moderate(by *participant, action, target string) {
 		r.broadcast(nil, func(other *participant) { other.removed(reasonEnded) })
 		return
 	}
+	if action == "stop-share" {
+		// Like mute, this asks the sharer's client to stop; the name goes with it so the
+		// person knows who did it.
+		r.share.Lock()
+		holder := r.sharer
+		r.share.Unlock()
+		if holder != nil {
+			holder.q.push(func() { holder.send(Message{Type: "stop-share", ID: by.id, Name: by.name}) })
+		}
+		return
+	}
 	for other := range r.peers {
 		if other.id != target {
 			continue
@@ -198,4 +218,34 @@ func (r *Room) broadcast(except *participant, f func(*participant)) {
 			other.q.push(func() { f(other) })
 		}
 	}
+}
+
+// sharesScreen is whether an offer's sources include a screen or its sound.
+func sharesScreen(sources map[string]string) bool {
+	for _, source := range sources {
+		if source == sourceScreen || source == sourceScreenAudio {
+			return true
+		}
+	}
+	return false
+}
+
+// setScreen records whether p shares a screen. Only one participant at a time may, so the
+// room sends a single screen stream to everyone, which is what lets that stream use a
+// high bit rate. When someone else already shares, it returns that person's name and false.
+// Leaving the room, or an offer without screen sources, gives the share up.
+func (r *Room) setScreen(p *participant, want bool) (holder string, ok bool) {
+	r.share.Lock()
+	defer r.share.Unlock()
+	if !want {
+		if r.sharer == p {
+			r.sharer, r.sharerName = nil, ""
+		}
+		return "", true
+	}
+	if r.sharer != nil && r.sharer != p {
+		return r.sharerName, false
+	}
+	r.sharer, r.sharerName = p, p.name
+	return "", true
 }

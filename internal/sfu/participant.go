@@ -230,7 +230,7 @@ func (p *participant) handle(m Message) {
 		p.setHand(*m.Hand)
 	case "state":
 		p.setState(mediaState{micOff: *m.MicOff, cameraOff: *m.CameraOff})
-	case "mute", "remove", "end":
+	case "mute", "remove", "end", "stop-share":
 		p.moderate(m.Type, m.ID)
 	}
 }
@@ -350,6 +350,12 @@ func (p *participant) handleOffer(sdp string, sources map[string]string) {
 	if p.pub == nil {
 		p.send(Message{Type: "error", Error: "join before sending an offer"})
 		return
+	}
+	if p.room != nil {
+		if holder, ok := p.room.setScreen(p, sharesScreen(sources)); !ok {
+			p.send(Message{Type: "share-denied", Name: holder})
+			return
+		}
 	}
 	p.sources = sources
 	if err := p.pub.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: sdp}); err != nil {

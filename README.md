@@ -2,7 +2,7 @@
 
 Stoa is a self-hosted video meeting server and web client. The server is a single Go binary built on [pion/webrtc](https://github.com/pion/webrtc), and the client is a [Preact](https://preactjs.com) single-page app.
 
-Stoa is at an early stage. People who sign in through [m1ngsama ID](https://auth.m1ng.space) create rooms and moderate them. Anyone with a room's link can join as a guest. In a meeting, people exchange audio and video with simulcast, share screens, chat, and raise hands, and the room's creator can mute or remove people and end the meeting. A creator can turn on recording for a room. Every meeting in it is then recorded as audio only, one Ogg Opus file per microphone or shared screen, and everyone sees that before and while they take part. See [#8](https://github.com/m1ngsama/stoa/issues/8) for the design and plan.
+Stoa is at an early stage. People who sign in through [m1ngsama ID](https://auth.m1ng.space) create rooms and moderate them. Anyone with a room's link can join as a guest. In a meeting, people exchange audio and video with simulcast, share a screen one person at a time, chat, and raise hands, and the room's creator can mute or remove people, stop a screen share, and end the meeting. A creator can turn on recording for a room. Every meeting in it is then recorded as audio only, one Ogg Opus file per microphone or shared screen, and everyone sees that before and while they take part. See [#8](https://github.com/m1ngsama/stoa/issues/8) for the design and plan.
 
 ## Requirements
 

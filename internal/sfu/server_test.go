@@ -612,7 +612,7 @@ func TestGuestCannotModerate(t *testing.T) {
 	url := newAdmitServer(t)
 	_, joinedMod := joinRoom(t, ctx, url+"?as=mod", "m")
 	guest, _ := joinRoom(t, ctx, url, "g")
-	for _, m := range []Message{{Type: "remove", ID: joinedMod.ID}, {Type: "mute", ID: joinedMod.ID}, {Type: "end"}} {
+	for _, m := range []Message{{Type: "remove", ID: joinedMod.ID}, {Type: "mute", ID: joinedMod.ID}, {Type: "end"}, {Type: "stop-share"}} {
 		write(t, ctx, guest, m)
 		if got := readType(t, ctx, guest, "error"); !strings.Contains(got.Error, "moderator") {
 			t.Errorf("guest %s: error = %q, want that only the moderator can", m.Type, got.Error)
@@ -868,4 +868,87 @@ func TestLeavingParticipantIsLoggedWithTraffic(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("no leave line matching %s in:\n%s", pattern, logs)
+}
+
+// A second screen share is refused, so the room never sends two screen streams, and the
+// person refused stays in the meeting.
+func TestOnlyOneScreenIsSharedAtATime(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url := newTestServer(t)
+	a, _ := joinRoom(t, ctx, url, "a")
+	b, _ := joinRoom(t, ctx, url, "b")
+	publishAudio(t, ctx, a, []string{"share-audio"}, map[string]string{"share-audio": sourceScreenAudio})
+
+	write(t, ctx, b, Message{Type: "offer", Target: targetPub, SDP: "v=0", Sources: map[string]string{"s": sourceScreen}})
+	if m := readType(t, ctx, b, "share-denied"); m.Name != "a" {
+		t.Errorf("share-denied names %q, want the sharer a", m.Name)
+	}
+	write(t, ctx, b, Message{Type: "chat", Text: "still here"})
+	readType(t, ctx, b, "chat")
+}
+
+func TestLeavingGivesUpTheScreenShare(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url := newTestServer(t)
+	a, _ := joinRoom(t, ctx, url, "a")
+	b, _ := joinRoom(t, ctx, url, "b")
+	sources := map[string]string{"share-audio": sourceScreenAudio}
+	publishAudio(t, ctx, a, []string{"share-audio"}, sources)
+	_ = a.Close(websocket.StatusNormalClosure, "")
+	readType(t, ctx, b, "peer-left")
+	// Fails if the share is still held: the answer never comes.
+	publishAudio(t, ctx, b, []string{"share-audio"}, sources)
+}
+
+func TestModeratorStopsTheScreenShare(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url := newAdmitServer(t)
+	mod, _ := joinRoom(t, ctx, url+"?as=mod", "m")
+	guest, _ := joinRoom(t, ctx, url, "g")
+	publishAudio(t, ctx, guest, []string{"share-audio"}, map[string]string{"share-audio": sourceScreenAudio})
+	write(t, ctx, mod, Message{Type: "stop-share"})
+	if m := readType(t, ctx, guest, "stop-share"); m.Name != "Moderator" {
+		t.Errorf("stop-share = %+v, want it to name the moderator", m)
+	}
+}
+
+func TestSetScreenAllowsOneHolder(t *testing.T) {
+	r := &Room{}
+	a, b := &participant{name: "a"}, &participant{name: "b"}
+	if _, ok := r.setScreen(a, true); !ok {
+		t.Fatal("first share refused")
+	}
+	if _, ok := r.setScreen(a, true); !ok {
+		t.Error("holder refused when it offers again")
+	}
+	if holder, ok := r.setScreen(b, true); ok || holder != "a" {
+		t.Errorf("second share = (%q, %v), want (a, false)", holder, ok)
+	}
+	r.setScreen(b, false)
+	if _, ok := r.setScreen(b, true); ok {
+		t.Error("a non-holder giving up took the share from the holder")
+	}
+	r.setScreen(a, false)
+	if _, ok := r.setScreen(b, true); !ok {
+		t.Error("share still held after its holder gave it up")
+	}
+}
+
+func TestSharesScreen(t *testing.T) {
+	for _, tt := range []struct {
+		sources map[string]string
+		want    bool
+	}{
+		{nil, false},
+		{map[string]string{"a": sourceCamera, "b": sourceMicrophone}, false},
+		{map[string]string{"a": sourceCamera, "b": sourceScreen}, true},
+		{map[string]string{"a": sourceScreenAudio}, true},
+	} {
+		if got := sharesScreen(tt.sources); got != tt.want {
+			t.Errorf("sharesScreen(%v) = %v, want %v", tt.sources, got, tt.want)
+		}
+	}
 }
