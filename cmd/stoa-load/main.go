@@ -60,7 +60,11 @@ func run() error {
 	default:
 		return fmt.Errorf("-layer is %q, want low or high", *layer)
 	}
-	return runPeers("ws://"+*httpAddr+"/ws", *peers, want, *visible, *duration)
+	url := "ws://" + *httpAddr + "/ws"
+	join := func(ctx context.Context, name string, c *counters) error {
+		return participant(ctx, url, name, want, *visible, c)
+	}
+	return runPeers(join, *peers, want, *duration)
 }
 
 func runServer(addr string, icePort int) error {
@@ -114,14 +118,14 @@ type counters struct {
 	perTrack map[string]*atomic.Int64
 }
 
-func runPeers(url string, n, layer, visible int, duration time.Duration) error {
+func runPeers(join func(context.Context, string, *counters) error, n, layer int, duration time.Duration) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stats := make([]*counters, n)
 	errc := make(chan error, n)
 	for i := range n {
 		stats[i] = &counters{perTrack: map[string]*atomic.Int64{}}
-		go func() { errc <- participant(ctx, url, fmt.Sprintf("load-%d", i), layer, visible, stats[i]) }()
+		go func() { errc <- join(ctx, fmt.Sprintf("load-%d", i), stats[i]) }()
 	}
 
 	// Each participant receives a video and an audio track from every other one.
@@ -249,42 +253,83 @@ func participant(ctx context.Context, url, name string, layer, visible int, c *c
 		return err
 	}
 
-	pub, err := publisherAPI.NewPeerConnection(webrtc.Configuration{})
+	p, err := publish(name, "l", "h")
 	if err != nil {
 		return err
 	}
-	defer func() { _ = pub.Close() }()
+	defer func() { _ = p.pc.Close() }()
 	sub, err := subscriberAPI.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = sub.Close() }()
+	sub.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		c.receive(remote, visible, func(hidden bool) {
+			l := layer
+			if hidden {
+				l = -1
+			}
+			if l != 0 {
+				_ = send(sfu.Message{Type: "layer", ID: remote.StreamID(), Track: remote.ID(), Layer: &l})
+			}
+		})
+	})
+	errc := make(chan error, 1)
+	go func() { errc <- signalling(ctx, ws, p.pc, sub, send) }()
+	sdp, err := p.offer()
+	if err != nil {
+		return err
+	}
+	if err := send(sfu.Message{Type: "offer", Target: "pub", SDP: sdp}); err != nil {
+		return err
+	}
+	return p.run(ctx, name, errc)
+}
 
-	video := map[string]*webrtc.TrackLocalStaticRTP{}
-	for _, rid := range []string{"l", "h"} {
+// publication is a participant's camera, in two simulcast encodings, and microphone.
+type publication struct {
+	pc        *webrtc.PeerConnection
+	sender    *webrtc.RTPSender
+	video     map[string]*webrtc.TrackLocalStaticRTP
+	audio     *webrtc.TrackLocalStaticRTP
+	connected chan struct{}
+}
+
+// publish adds the camera with its encodings in the order of rids, and the microphone.
+func publish(name string, rids ...string) (p *publication, err error) {
+	pc, err := publisherAPI.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = pc.Close()
+		}
+	}()
+	p = &publication{pc: pc, video: map[string]*webrtc.TrackLocalStaticRTP{}, connected: make(chan struct{})}
+	for i, rid := range rids {
 		t, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
 			"camera", name, webrtc.WithRTPStreamID(rid))
 		if err != nil {
-			return err
+			return nil, err
 		}
-		video[rid] = t
+		p.video[rid] = t
+		if i == 0 {
+			if p.sender, err = pc.AddTrack(t); err != nil {
+				return nil, err
+			}
+		} else if err := p.sender.AddEncoding(t); err != nil {
+			return nil, err
+		}
 	}
-	sender, err := pub.AddTrack(video["l"])
-	if err != nil {
-		return err
+	if p.audio, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "mic", name); err != nil {
+		return nil, err
 	}
-	if err := sender.AddEncoding(video["h"]); err != nil {
-		return err
-	}
-	audio, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "mic", name)
-	if err != nil {
-		return err
-	}
-	if _, err := pub.AddTrack(audio); err != nil {
-		return err
+	if _, err = pc.AddTrack(p.audio); err != nil {
+		return nil, err
 	}
 	// Drain RTCP so the senders' buffers do not fill.
-	for _, s := range pub.GetSenders() {
+	for _, s := range pc.GetSenders() {
 		go func() {
 			for {
 				if _, _, err := s.ReadRTCP(); err != nil {
@@ -293,106 +338,104 @@ func participant(ctx context.Context, url, name string, layer, visible int, c *c
 			}
 		}()
 	}
-
-	sub.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		c.tracks.Add(1)
-		isVideo := remote.Kind() == webrtc.RTPCodecTypeVideo
-		if isVideo {
-			l := layer
-			// Like a grid page, the first visible videos to arrive are shown and the rest paused.
-			if visible > 0 && c.videos.Add(1) > int64(visible) {
-				l = -1
-			}
-			if l != 0 {
-				_ = send(sfu.Message{Type: "layer", ID: remote.StreamID(), Track: remote.ID(), Layer: &l})
-			}
-		}
-		perTrack := &atomic.Int64{}
-		if isVideo {
-			c.mu.Lock()
-			c.perTrack[remote.StreamID()] = perTrack
-			c.mu.Unlock()
-		}
-		buf := make([]byte, 1500)
-		var pkt rtp.Packet
-		var last uint16
-		seen := false
-		for {
-			n, _, err := remote.Read(buf)
-			if err != nil {
-				return
-			}
-			if isVideo && pkt.Unmarshal(buf[:n]) == nil {
-				if seen {
-					switch gap := int16(pkt.SequenceNumber - last - 1); {
-					case gap > 0:
-						lostPackets.Add(int64(gap))
-					case gap < -1:
-						// A late packet fills a gap counted earlier.
-						lostPackets.Add(-1)
-					}
-				}
-				if !seen || int16(pkt.SequenceNumber-last) > 0 {
-					last, seen = pkt.SequenceNumber, true
-				}
-			}
-			if isVideo {
-				perTrack.Add(int64(n))
-				c.videoBytes.Add(int64(n))
-				c.videoPackets.Add(1)
-			} else {
-				c.audioBytes.Add(int64(n))
-				c.audioPackets.Add(1)
-			}
-		}
-	})
-
-	connected := make(chan struct{})
 	var once sync.Once
-	pub.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
+	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
 		if st == webrtc.PeerConnectionStateConnected {
-			once.Do(func() { close(connected) })
+			once.Do(func() { close(p.connected) })
 		}
 	})
-	errc := make(chan error, 1)
-	go func() { errc <- signalling(ctx, ws, pub, sub, send) }()
-	offer, err := pub.CreateOffer(nil)
+	return p, nil
+}
+
+// offer returns the publisher's offer with all its candidates.
+func (p *publication) offer() (string, error) {
+	offer, err := p.pc.CreateOffer(nil)
 	if err != nil {
-		return err
+		return "", err
 	}
-	gathered := webrtc.GatheringCompletePromise(pub)
-	if err := pub.SetLocalDescription(offer); err != nil {
-		return err
+	gathered := webrtc.GatheringCompletePromise(p.pc)
+	if err := p.pc.SetLocalDescription(offer); err != nil {
+		return "", err
 	}
 	<-gathered
-	if err := send(sfu.Message{Type: "offer", Target: "pub", SDP: pub.LocalDescription().SDP}); err != nil {
-		return err
-	}
+	return p.pc.LocalDescription().SDP, nil
+}
+
+// run starts sending once the publisher connects, and returns when ctx ends or errc
+// delivers the end of signalling.
+func (p *publication) run(ctx context.Context, name string, errc <-chan error) error {
 	select {
-	case <-connected:
+	case <-p.connected:
 	case err := <-errc:
 		return fmt.Errorf("%s: %w", name, err)
 	case <-time.After(20 * time.Second):
 		return fmt.Errorf("%s: publisher did not connect within 20 s", name)
 	}
-	mid, rid, err := extensionIDs(sender)
+	mid, rid, err := extensionIDs(p.sender)
 	if err != nil {
 		return err
 	}
 	transceiverMid := ""
-	for _, t := range pub.GetTransceivers() {
-		if t.Sender() == sender {
+	for _, t := range p.pc.GetTransceivers() {
+		if t.Sender() == p.sender {
 			transceiverMid = t.Mid()
 		}
 	}
-	go sendVideo(ctx, video["l"], lowBitrate, simulcastIDs{mid, rid, transceiverMid, "l"})
-	go sendVideo(ctx, video["h"], highBitrate, simulcastIDs{mid, rid, transceiverMid, "h"})
-	go sendAudio(ctx, audio)
+	go sendVideo(ctx, p.video["l"], lowBitrate, simulcastIDs{mid, rid, transceiverMid, "l"})
+	go sendVideo(ctx, p.video["h"], highBitrate, simulcastIDs{mid, rid, transceiverMid, "h"})
+	go sendAudio(ctx, p.audio)
 	select {
 	case err := <-errc:
 		return fmt.Errorf("%s: %w", name, err)
 	case <-ctx.Done():
 		return nil
+	}
+}
+
+// receive counts what remote delivers until it ends. For a video track it first calls
+// show with whether the track falls outside the -visible page.
+func (c *counters) receive(remote *webrtc.TrackRemote, visible int, show func(hidden bool)) {
+	c.tracks.Add(1)
+	isVideo := remote.Kind() == webrtc.RTPCodecTypeVideo
+	perTrack := &atomic.Int64{}
+	if isVideo {
+		// Like a grid page, the first visible videos to arrive are shown and the rest paused.
+		show(visible > 0 && c.videos.Add(1) > int64(visible))
+		c.mu.Lock()
+		c.perTrack[remote.StreamID()] = perTrack
+		c.mu.Unlock()
+	}
+	buf := make([]byte, 1500)
+	var pkt rtp.Packet
+	var last uint16
+	seen := false
+	for {
+		n, _, err := remote.Read(buf)
+		if err != nil {
+			return
+		}
+		if isVideo && pkt.Unmarshal(buf[:n]) == nil {
+			if seen {
+				switch gap := int16(pkt.SequenceNumber - last - 1); {
+				case gap > 0:
+					lostPackets.Add(int64(gap))
+				case gap < -1:
+					// A late packet fills a gap counted earlier.
+					lostPackets.Add(-1)
+				}
+			}
+			if !seen || int16(pkt.SequenceNumber-last) > 0 {
+				last, seen = pkt.SequenceNumber, true
+			}
+		}
+		if isVideo {
+			perTrack.Add(int64(n))
+			c.videoBytes.Add(int64(n))
+			c.videoPackets.Add(1)
+		} else {
+			c.audioBytes.Add(int64(n))
+			c.audioPackets.Add(1)
+		}
 	}
 }
 
