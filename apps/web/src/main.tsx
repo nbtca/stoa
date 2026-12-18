@@ -3,7 +3,6 @@
 import "./styles/layers.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
-import "./styles/features.css";
 import { render } from "preact";
 import { Confirmation } from "./app/confirmation.tsx";
 import { Home } from "./lobby/home.tsx";

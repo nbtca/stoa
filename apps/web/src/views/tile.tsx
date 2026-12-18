@@ -1,3 +1,4 @@
+import "./tile.css";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import { type Layer, watchLayer } from "../media/layers.ts";

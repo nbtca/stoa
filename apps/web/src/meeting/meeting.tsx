@@ -1,3 +1,4 @@
+import "./meeting.css";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import { useTitle } from "../app/title.ts";

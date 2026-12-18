@@ -1,4 +1,23 @@
 @layer base {
+  .rec-dot {
+    position: relative;
+    display: inline-block;
+    flex: none;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--red);
+  }
+
+  .rec-dot::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: var(--red);
+    animation: pulse 2s var(--ease) infinite;
+  }
+
   * {
     box-sizing: border-box;
   }
