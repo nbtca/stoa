@@ -18,7 +18,7 @@ import {
   signOut,
 } from "./api.ts";
 import { type Layer, watchLayer } from "./layers.ts";
-import { type ChatMessage, type Peer, Session } from "./session.ts";
+import { type ChatMessage, type Peer, Session, type ShareKind } from "./session.ts";
 import { useSpeaking, useTalkingWhileMuted } from "./speaking.ts";
 import "./style.css";
 
@@ -134,6 +134,8 @@ function toggleChat() {
   }
 }
 const devicesOpen = signal(false);
+/** What I am about to share: text and documents, or video and animation. */
+const shareKind = signal<ShareKind>("text");
 const devices = signal<ReadonlyArray<MediaDeviceInfo>>([]);
 /** The chosen speaker, or "" for the system default. */
 const speaker = signal(localStorage.getItem("stoa.audiooutput") ?? "");
@@ -977,7 +979,7 @@ function Chat({ current }: { current: Session }) {
 }
 
 function shareScreen(current: Session) {
-  current.shareScreen().catch((error: unknown) => {
+  current.shareScreen(shareKind.value).catch((error: unknown) => {
     // NotAllowedError means the user closed the picker, which needs no message.
     if (!(error instanceof DOMException && error.name === "NotAllowedError")) {
       current.error.value = "无法共享屏幕";
@@ -1369,6 +1371,20 @@ function Meeting({ current }: { current: Session }) {
         >
           {hand ? "放下手" : "举手"}
         </button>
+        {"getDisplayMedia" in navigator.mediaDevices && !current.screen.value && (
+          <select
+            aria-label="共享内容"
+            disabled={!joined || current.sharer() !== undefined}
+            onChange={(event) => {
+              shareKind.value = event.currentTarget.value === "motion" ? "motion" : "text";
+            }}
+            title="文字和文档保持清晰，视频和动画保持流畅"
+            value={shareKind.value}
+          >
+            <option value="text">文字/文档</option>
+            <option value="motion">视频/动画</option>
+          </select>
+        )}
         {"getDisplayMedia" in navigator.mediaDevices && (
           <button
             aria-pressed={current.screen.value !== null}

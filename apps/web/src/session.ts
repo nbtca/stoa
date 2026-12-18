@@ -63,10 +63,19 @@ const cameraEncodings: Array<RTCRtpEncodingParameters> = [
 // How often the stats of the shared screen are read.
 const statsEvery = 5000;
 
+/** What a shared screen shows, which decides what to give up when the network is short. */
+export type ShareKind = "text" | "motion";
+
 // The server lets one person share at a time, so a room has one screen stream and every
 // viewer gets a copy of it. This caps the copy. The "detail" content hint makes Chrome keep
-// the resolution and drop frames first when the network is short.
-const screenEncoding: RTCRtpEncodingParameters = { maxBitrate: 3_000_000, maxFramerate: 30 };
+// the resolution and drop frames first, which suits text and documents, and 15 frames a
+// second is enough for them. The "motion" hint keeps the frame rate and lowers the
+// resolution instead, which suits video and animation.
+const screenEncodings: Record<ShareKind, RTCRtpEncodingParameters> = {
+  text: { maxBitrate: 3_000_000, maxFramerate: 15 },
+  motion: { maxBitrate: 3_000_000, maxFramerate: 30 },
+};
+const screenHints = { text: "detail", motion: "motion" } as const;
 
 type ServerMessage =
   | {
@@ -180,6 +189,8 @@ export class Session {
   // The layer each peer's camera tile needs, kept until the peer's video track exists.
   #layers = new Map<string, Layer>();
   #screenSenders: Array<RTCRtpSender> = [];
+  // What the current share shows; a reconnect publishes the screen again the same way.
+  #shareKind: ShareKind = "text";
   // Senders by the track ID the server knows them by: the track's ID when this connection
   // was made. Switching a device replaces the track but keeps that ID on the server.
   #senders = new Map<string, RTCRtpSender>();
@@ -393,7 +404,7 @@ export class Session {
   }
 
   /** Asks the browser for a screen, window, or tab and publishes it. Rejects if the user cancels. */
-  async shareScreen() {
+  async shareScreen(kind: ShareKind = "text") {
     if (this.screen.value) {
       return;
     }
@@ -409,10 +420,11 @@ export class Session {
       }
       return;
     }
+    this.#shareKind = kind;
     this.screen.value = stream;
     for (const track of stream.getTracks()) {
       if (track.kind === "video") {
-        track.contentHint = "detail";
+        track.contentHint = screenHints[kind];
       }
       this.#sources.set(track.id, track.kind === "video" ? "screen" : "screen-audio");
       this.#addScreenTrack(track, stream);
@@ -425,7 +437,7 @@ export class Session {
   #addScreenTrack(track: MediaStreamTrack, stream: MediaStream) {
     const init: RTCRtpTransceiverInit = { direction: "sendonly", streams: [stream] };
     if (track.kind === "video") {
-      init.sendEncodings = [screenEncoding];
+      init.sendEncodings = [screenEncodings[this.#shareKind]];
     }
     const { sender } = this.#pub.addTransceiver(track, init);
     this.#screenSenders.push(sender);
