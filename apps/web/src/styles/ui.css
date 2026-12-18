@@ -1,0 +1,329 @@
+@layer ui {
+  /* Buttons. Every button shrinks slightly while pressed, like a physical key. */
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-height: 2.75rem;
+    padding: 0 1.125rem;
+    border: 0;
+    border-radius: var(--radius-m);
+    background: var(--fill);
+    font-size: var(--text-subhead);
+    font-weight: 590;
+    line-height: 1;
+    cursor: pointer;
+    user-select: none;
+    transition:
+      transform var(--duration-150) var(--ease-out),
+      background-color var(--duration-150) var(--ease),
+      color var(--duration-150) var(--ease),
+      opacity var(--duration-150) var(--ease);
+  }
+
+  button:hover:not(:disabled) {
+    background: var(--fill-hover);
+  }
+
+  button:active:not(:disabled) {
+    transform: scale(0.96);
+    transition-duration: var(--duration-100);
+  }
+
+  button:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  button.primary {
+    background: var(--blue);
+    box-shadow: var(--bevel);
+    color: #fff;
+  }
+
+  button.primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--blue) 88%, #fff);
+  }
+
+  button.large {
+    min-height: 3.125rem;
+    font-size: var(--text-body);
+  }
+
+  button.destructive {
+    background: var(--red);
+    box-shadow: var(--bevel);
+    color: #fff;
+  }
+
+  button.destructive:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--red) 88%, #fff);
+  }
+
+  button.link,
+  button.plain {
+    min-height: 0;
+    padding: 0;
+    background: none;
+    color: var(--blue-text);
+    font-weight: 400;
+  }
+
+  button.link:hover:not(:disabled),
+  button.plain:hover:not(:disabled) {
+    background: none;
+    text-decoration: underline;
+  }
+
+  button.link:active:not(:disabled),
+  button.plain:active:not(:disabled) {
+    transform: none;
+    opacity: 0.6;
+  }
+
+  button.plain.danger {
+    color: var(--red-text);
+  }
+
+  button.icon-button {
+    width: 1.875rem;
+    min-height: 1.875rem;
+    padding: 0;
+    border-radius: var(--radius-full);
+    background: var(--fill-2);
+    color: var(--label-2);
+  }
+
+  button.icon-button .icon {
+    width: 1rem;
+    height: 1rem;
+    stroke-width: 2.5;
+  }
+
+  a.button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.75rem;
+    padding: 0 1.125rem;
+    border-radius: var(--radius-m);
+    background: var(--blue);
+    color: #fff;
+    font-weight: 590;
+    text-decoration: none;
+  }
+
+  /* Fields */
+
+  input:not([type="checkbox"], [type="radio"]),
+  select {
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0 0.875rem;
+    border: 0;
+    border-radius: var(--radius-s);
+    background: var(--fill-2);
+    box-shadow: 0 0 0 1px var(--hairline) inset;
+    font-size: var(--text-body);
+    transition:
+      box-shadow var(--duration-150) var(--ease),
+      background-color var(--duration-150) var(--ease);
+  }
+
+  input::placeholder {
+    color: var(--label-3);
+  }
+
+  input:not([type="checkbox"], [type="radio"]):focus,
+  select:focus {
+    outline: none;
+    background: var(--bg-2);
+    box-shadow:
+      0 0 0 1px var(--blue) inset,
+      0 0 0 4px color-mix(in srgb, var(--blue) 25%, transparent);
+  }
+
+  input:user-invalid {
+    box-shadow: 0 0 0 1px var(--red) inset;
+  }
+
+  select {
+    appearance: none;
+    padding-right: 2.25rem;
+    cursor: pointer;
+  }
+
+  .field {
+    display: grid;
+    gap: 0.375rem;
+    color: var(--label-2);
+    font-size: var(--text-footnote);
+    font-weight: 510;
+  }
+
+  .field input {
+    color: var(--label);
+    font-weight: 400;
+  }
+
+  /* An input with a fixed prefix, such as the host before a room address. */
+  .affix {
+    display: flex;
+    align-items: center;
+    border-radius: var(--radius-s);
+    background: var(--fill-2);
+    box-shadow: 0 0 0 1px var(--hairline) inset;
+    transition:
+      box-shadow var(--duration-150) var(--ease),
+      background-color var(--duration-150) var(--ease);
+  }
+
+  .affix > span {
+    padding-left: 0.875rem;
+    color: var(--label-3);
+    font-size: var(--text-body);
+    font-weight: 400;
+    white-space: nowrap;
+  }
+
+  .affix input:not([type="checkbox"], [type="radio"]),
+  .affix input:not([type="checkbox"], [type="radio"]):focus {
+    padding-left: 0.125rem;
+    background: none;
+    box-shadow: none;
+  }
+
+  .affix:focus-within {
+    background: var(--bg-2);
+    box-shadow:
+      0 0 0 1px var(--blue) inset,
+      0 0 0 4px color-mix(in srgb, var(--blue) 25%, transparent);
+  }
+
+  /* A checkbox drawn as an Apple switch: 51 by 31 points with a 27-point knob. */
+  .switch {
+    appearance: none;
+    position: relative;
+    flex: none;
+    width: 3.1875rem;
+    height: 1.9375rem;
+    margin: 0;
+    border-radius: var(--radius-full);
+    background: var(--fill);
+    cursor: pointer;
+    transition: background-color var(--duration-250) var(--ease);
+  }
+
+  .switch::before {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 1.6875rem;
+    height: 1.6875rem;
+    border-radius: var(--radius-full);
+    background: #fff;
+    box-shadow:
+      0 3px 8px rgb(0 0 0 / 0.15),
+      0 3px 1px rgb(0 0 0 / 0.06);
+    transition:
+      transform var(--duration-300) var(--ease-spring),
+      width var(--duration-200) var(--ease-out);
+  }
+
+  .switch:checked {
+    background: var(--green);
+  }
+
+  .switch:checked::before {
+    transform: translateX(1.25rem);
+  }
+
+  .switch:active::before {
+    width: 1.9375rem;
+  }
+
+  .switch:checked:active::before {
+    transform: translateX(1rem);
+  }
+
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    font-size: var(--text-body);
+    cursor: pointer;
+  }
+
+  .switch-row > span {
+    display: grid;
+    gap: 0.125rem;
+  }
+
+  /* A device picker: an icon, the native select, and a chevron. */
+  .device {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .device > .icon {
+    position: absolute;
+    left: 0.75rem;
+    width: 1.125rem;
+    height: 1.125rem;
+    color: var(--label-2);
+    pointer-events: none;
+  }
+
+  .device > .icon:last-child {
+    left: auto;
+    right: 0.75rem;
+    width: 1rem;
+    height: 1rem;
+  }
+
+  .device select {
+    min-height: 2.5rem;
+    padding-left: 2.5rem;
+    font-size: var(--text-subhead);
+    text-overflow: ellipsis;
+  }
+
+  /* Surfaces */
+
+  .card {
+    display: grid;
+    gap: 1.125rem;
+    padding: 1.5rem;
+    border-radius: var(--radius-xl);
+    background: var(--bg-2);
+    box-shadow:
+      0 0 0 0.5px var(--hairline),
+      var(--shadow-300);
+  }
+
+  .card h2 {
+    font-size: var(--text-title-3);
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+
+  .initial {
+    --hue: 220;
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 50%;
+    background: linear-gradient(180deg, hsl(var(--hue) 62% 60%), hsl(var(--hue) 55% 44%));
+    color: #fff;
+    font-size: var(--text-subhead);
+    font-weight: 600;
+    line-height: 1;
+  }
+}

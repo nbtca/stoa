@@ -21,7 +21,11 @@ import { Icon, type IconName } from "./icons.tsx";
 import { type Layer, watchLayer } from "./layers.ts";
 import { type ChatMessage, type Peer, Session, type ShareKind } from "./session.ts";
 import { useSpeaking, useTalkingWhileMuted } from "./speaking.ts";
-import "./style.css";
+import "./styles/layers.css";
+import "./styles/tokens.css";
+import "./styles/base.css";
+import "./styles/ui.css";
+import "./styles/features.css";
 
 const session = signal<Session | null>(null);
 const joinError = signal<string | null>(null);

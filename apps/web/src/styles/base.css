@@ -1,0 +1,167 @@
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+  }
+
+  button,
+  input,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+
+  h1,
+  h2,
+  p {
+    margin: 0;
+  }
+
+  a {
+    color: var(--blue-text);
+    text-decoration: none;
+  }
+
+  a:hover {
+    text-decoration: underline;
+  }
+
+  kbd {
+    font: inherit;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .icon {
+    flex: none;
+    width: 1.25rem;
+    height: 1.25rem;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .meta {
+    color: var(--label-2);
+    font-size: var(--text-footnote);
+    font-weight: 400;
+  }
+
+  [role="alert"] {
+    color: var(--red-text);
+    font-size: var(--text-subhead);
+  }
+
+  [role="status"] {
+    color: var(--yellow-text);
+    font-size: var(--text-subhead);
+  }
+
+  :focus-visible {
+    outline: 3px solid color-mix(in srgb, var(--blue) 60%, transparent);
+    outline-offset: 2px;
+  }
+
+  /* Motion. Appear, pulse, and bounce follow the Polaris keyframes. */
+
+  @keyframes appear {
+    from {
+      opacity: 0;
+      transform: scale(0.98);
+    }
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(0.25rem);
+    }
+  }
+
+  @keyframes drop {
+    from {
+      opacity: 0;
+      transform: translateY(-0.5rem);
+    }
+  }
+
+  @keyframes slide {
+    from {
+      opacity: 0;
+      transform: translateX(0.75rem);
+    }
+  }
+
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: scale(0.95) translateY(0.25rem);
+    }
+  }
+
+  @keyframes alert {
+    from {
+      opacity: 0;
+      transform: scale(1.08);
+    }
+  }
+
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes pulse {
+    from,
+    25% {
+      opacity: 0.7;
+      transform: scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: scale(3);
+    }
+  }
+
+  @keyframes bounce {
+    from {
+      transform: scale(0.4);
+    }
+    60% {
+      transform: scale(1.12);
+    }
+  }
+
+  @keyframes wave {
+    25% {
+      transform: rotate(-14deg);
+    }
+    75% {
+      transform: rotate(12deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 1ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 1ms !important;
+      transition-delay: 0ms !important;
+    }
+  }
+}

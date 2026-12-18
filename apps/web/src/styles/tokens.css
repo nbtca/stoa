@@ -1,0 +1,98 @@
+/*
+ * Colors follow Apple's dark and light system colors and grays (Human Interface Guidelines,
+ * "Color"). Durations, easing, and elevation shadows follow Shopify Polaris tokens
+ * (polaris-tokens, MIT License, Copyright (c) Shopify Inc.).
+ */
+@layer tokens {
+  :root {
+    color-scheme: dark;
+    --bg: #000;
+    --bg-2: #1c1c1e;
+    --bg-3: #2c2c2e;
+    --fill: rgb(118 118 128 / 0.24);
+    --fill-2: rgb(118 118 128 / 0.18);
+    --fill-hover: rgb(118 118 128 / 0.32);
+    --separator: rgb(84 84 88 / 0.6);
+    --hairline: rgb(255 255 255 / 0.08);
+    --label: #fff;
+    --label-2: rgb(235 235 245 / 0.6);
+    --label-3: rgb(235 235 245 / 0.3);
+    --blue: #0a84ff;
+    --blue-text: #409cff;
+    --red: #ff453a;
+    --red-text: #ff6961;
+    --green: #30d158;
+    --orange: #ff9f0a;
+    --yellow-text: #ffd60a;
+    --material: rgb(30 30 30 / 0.72);
+    --material-thick: rgb(37 37 37 / 0.9);
+    --on-video: rgb(0 0 0 / 0.5);
+
+    --radius-xs: 6px;
+    --radius-s: 8px;
+    --radius-m: 12px;
+    --radius-l: 16px;
+    --radius-xl: 22px;
+    --radius-full: 999px;
+
+    --duration-100: 100ms;
+    --duration-150: 150ms;
+    --duration-200: 200ms;
+    --duration-250: 250ms;
+    --duration-300: 300ms;
+    --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+    --ease-out: cubic-bezier(0.19, 0.91, 0.38, 1);
+    --ease-spring: cubic-bezier(0.32, 1.25, 0.5, 1);
+
+    --shadow-300: 0 4px 6px -2px rgb(0 0 0 / 0.2);
+    --shadow-600: 0 20px 20px -8px rgb(0 0 0 / 0.28);
+    --shadow-overlay: 0 0 0 0.5px rgb(255 255 255 / 0.12) inset, 0 24px 48px -12px rgb(0 0 0 / 0.6);
+    --bevel: 0 0.5px 0 0 rgb(255 255 255 / 0.12) inset;
+
+    --text-caption: 0.75rem;
+    --text-footnote: 0.8125rem;
+    --text-subhead: 0.9375rem;
+    --text-body: 1.0625rem;
+    --text-title-3: 1.25rem;
+    --text-title-1: 1.75rem;
+
+    font-family:
+      -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "PingFang SC",
+      "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    line-height: 1.4;
+    background: var(--bg);
+    color: var(--label);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --bg: #f2f2f7;
+      --bg-2: #fff;
+      --bg-3: #e5e5ea;
+      --fill: rgb(120 120 128 / 0.16);
+      --fill-2: rgb(120 120 128 / 0.1);
+      --fill-hover: rgb(120 120 128 / 0.24);
+      --separator: rgb(60 60 67 / 0.29);
+      --hairline: rgb(0 0 0 / 0.06);
+      --label: #000;
+      --label-2: rgb(60 60 67 / 0.6);
+      --label-3: rgb(60 60 67 / 0.3);
+      --blue: #007aff;
+      --blue-text: #0066d6;
+      --red: #ff3b30;
+      --red-text: #d70015;
+      --green: #34c759;
+      --orange: #ff9500;
+      --yellow-text: #a05a00;
+      --material: rgb(255 255 255 / 0.72);
+      --material-thick: rgb(250 250 250 / 0.92);
+      --shadow-300: 0 4px 6px -2px rgb(26 26 26 / 0.08);
+      --shadow-overlay: 0 0 0 0.5px rgb(0 0 0 / 0.08), 0 24px 48px -12px rgb(0 0 0 / 0.22);
+      --bevel: 0 0.5px 0 0 rgb(255 255 255 / 0.4) inset;
+    }
+  }
+}
