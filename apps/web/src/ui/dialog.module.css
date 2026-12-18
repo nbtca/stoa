@@ -1,0 +1,38 @@
+@layer ui {
+  /* A confirmation in the shape of an Apple alert. */
+  .dialog {
+    width: min(20rem, calc(100vw - 2.5rem));
+    padding: 1.25rem 1.25rem 1rem;
+    border: 0;
+    border-radius: var(--radius-xl);
+    background: var(--material-thick);
+    backdrop-filter: blur(30px) saturate(1.8);
+    box-shadow: var(--shadow-overlay);
+    color: var(--label);
+    text-align: center;
+    animation: alert var(--duration-250) var(--ease-out);
+  }
+
+  .dialog::backdrop {
+    background: rgb(0 0 0 / 0.4);
+    animation: fade var(--duration-250) var(--ease);
+  }
+
+  .dialog h2 {
+    font-size: var(--text-body);
+    font-weight: 650;
+  }
+
+  .dialog p {
+    margin-top: 0.375rem;
+    color: var(--label-2);
+    font-size: var(--text-footnote);
+  }
+
+  .actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.5rem;
+    margin-top: 1.25rem;
+  }
+}

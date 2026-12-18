@@ -74,6 +74,84 @@
     outline-offset: 2px;
   }
 
+  /* Buttons. Every button shrinks slightly while pressed, like a physical key. */
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-height: 2.75rem;
+    padding: 0 1.125rem;
+    border: 0;
+    border-radius: var(--radius-m);
+    background: var(--fill);
+    font-size: var(--text-subhead);
+    font-weight: 590;
+    line-height: 1;
+    cursor: pointer;
+    user-select: none;
+    transition:
+      transform var(--duration-150) var(--ease-out),
+      background-color var(--duration-150) var(--ease),
+      color var(--duration-150) var(--ease),
+      opacity var(--duration-150) var(--ease);
+  }
+
+  button:hover:not(:disabled) {
+    background: var(--fill-hover);
+  }
+
+  button:active:not(:disabled) {
+    transform: scale(0.96);
+    transition-duration: var(--duration-100);
+  }
+
+  button:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  /* Fields */
+
+  input:not([type="checkbox"], [type="radio"]),
+  select {
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0 0.875rem;
+    border: 0;
+    border-radius: var(--radius-s);
+    background: var(--fill-2);
+    box-shadow: 0 0 0 1px var(--hairline) inset;
+    font-size: var(--text-body);
+    transition:
+      box-shadow var(--duration-150) var(--ease),
+      background-color var(--duration-150) var(--ease);
+  }
+
+  input::placeholder {
+    color: var(--label-3);
+  }
+
+  input:not([type="checkbox"], [type="radio"]):focus,
+  select:focus {
+    outline: none;
+    background: var(--bg-2);
+    box-shadow:
+      0 0 0 1px var(--blue) inset,
+      0 0 0 4px color-mix(in srgb, var(--blue) 25%, transparent);
+  }
+
+  input:user-invalid {
+    box-shadow: 0 0 0 1px var(--red) inset;
+  }
+
+  select {
+    appearance: none;
+    padding-right: 2.25rem;
+    cursor: pointer;
+  }
+
   /* Motion. Appear, pulse, and bounce follow the Polaris keyframes. */
 
   @keyframes appear {

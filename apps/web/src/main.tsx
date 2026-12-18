@@ -1,8 +1,22 @@
-import type { ReadonlySignal } from "@preact/signals";
-import { type ComponentChildren, type RefObject, render } from "preact";
+// The stylesheets come first: layers.css fixes the cascade order before any component
+// stylesheet declares its layer.
+import "./styles/layers.css";
+import "./styles/tokens.css";
+import "./styles/base.css";
+import "./styles/features.css";
+import { type ComponentChildren, render } from "preact";
 import { useCallback, useEffect, useRef } from "preact/hooks";
 import { type RecordedMeeting, recordingURL, type RoomInfo, signIn, signOut } from "./api.ts";
-import { Icon, type IconName } from "./icons.tsx";
+import { Avatar } from "./ui/avatar.tsx";
+import { Button, ButtonLink, IconButton } from "./ui/button.tsx";
+import { card } from "./ui/card.tsx";
+import { Control } from "./ui/control.tsx";
+import { ConfirmDialog } from "./ui/dialog.tsx";
+import { useDismiss } from "./ui/dismiss.ts";
+import { Field } from "./ui/field.tsx";
+import { Icon, type IconName } from "./ui/icon.tsx";
+import { Select } from "./ui/select.tsx";
+import { Switch } from "./ui/switch.tsx";
 import { type Layer, watchLayer } from "./media/layers.ts";
 import type { ChatMessage, Peer, Session, ShareKind } from "./media/session.ts";
 import { useSpeaking, useTalkingWhileMuted } from "./media/speaking.ts";
@@ -63,11 +77,6 @@ import {
   roomRecordings,
   toggleRecord,
 } from "./stores/room.ts";
-import "./styles/layers.css";
-import "./styles/tokens.css";
-import "./styles/base.css";
-import "./styles/ui.css";
-import "./styles/features.css";
 
 function unblockAudio() {
   for (const el of document.querySelectorAll<HTMLAudioElement>(".tile audio")) {
@@ -76,53 +85,18 @@ function unblockAudio() {
   setAudioBlocked(false);
 }
 
-function ConfirmDialog() {
-  const ref = useRef<HTMLDialogElement>(null);
+function Confirmation() {
   const question = asking.value;
-  useEffect(() => {
-    const el = ref.current;
-    if (question && el && !el.open) {
-      el.showModal();
-    }
-  }, [question]);
-  if (!question) {
-    return null;
-  }
-  const close = () => {
-    ref.current?.close();
-  };
-  return (
-    <dialog
-      aria-labelledby="confirm-title"
-      className="confirm"
-      onClick={(event) => {
-        // A click on the backdrop lands on the dialog itself.
-        if (event.target === ref.current) {
-          close();
-        }
-      }}
+  return question ? (
+    <ConfirmDialog
+      action={question.action}
+      detail={question.detail}
+      key={question}
       onClose={dismiss}
-      ref={ref}
-    >
-      <h2 id="confirm-title">{question.title}</h2>
-      <p>{question.detail}</p>
-      <div className="actions">
-        <button autoFocus className="secondary" onClick={close} type="button">
-          取消
-        </button>
-        <button
-          className="destructive"
-          onClick={() => {
-            close();
-            question.run();
-          }}
-          type="button"
-        >
-          {question.action}
-        </button>
-      </div>
-    </dialog>
-  );
+      onConfirm={question.run}
+      title={question.title}
+    />
+  ) : null;
 }
 
 function copyLink() {
@@ -155,21 +129,16 @@ function DeviceSelect({
     return null;
   }
   return (
-    <label className="device">
-      <Icon name={deviceIcons[kind]} />
-      <span className="visually-hidden">{label}</span>
-      <select
-        onChange={(event) => onChange((event.currentTarget as HTMLSelectElement).value)}
-        value={value}
-      >
-        {options.map((d, i) => (
-          <option key={d.deviceId} value={d.deviceId}>
-            {d.label || `${label} ${i + 1}`}
-          </option>
-        ))}
-      </select>
-      <Icon name="chevronDown" />
-    </label>
+    <Select
+      icon={deviceIcons[kind]}
+      label={label}
+      onChange={onChange}
+      options={options.map((d, i) => ({
+        value: d.deviceId,
+        label: d.label || `${label} ${i + 1}`,
+      }))}
+      value={value}
+    />
   );
 }
 
@@ -276,29 +245,6 @@ function Audio({ stream }: { stream: MediaStream | null }) {
     }
   }, [sink]);
   return <audio autoPlay ref={ref} />;
-}
-
-const graphemes = new Intl.Segmenter();
-
-function initial(name: string): string {
-  return graphemes.segment(name)[Symbol.iterator]().next().value?.segment ?? "";
-}
-
-/** A hue from 0 to 359 that stays the same for a name, for its avatar color. */
-function hue(name: string): number {
-  let h = 0;
-  for (const c of name) {
-    h = (h * 31 + (c.codePointAt(0) ?? 0)) % 360;
-  }
-  return h;
-}
-
-function Avatar({ name, label = initial(name) }: { name: string; label?: string }) {
-  return (
-    <span aria-hidden="true" className="initial" style={{ "--hue": hue(name) }}>
-      {label}
-    </span>
-  );
 }
 
 function Tile({
@@ -447,15 +393,15 @@ function SignedIn() {
   return person ? (
     <p className="account">
       已登录为 {person.name}
-      <button className="link" onClick={() => void signOut()} type="button">
+      <Button onClick={() => void signOut()} variant="link">
         退出登录
-      </button>
+      </Button>
     </p>
   ) : (
     <p className="account">
-      <button className="link" onClick={() => signIn(location.pathname)} type="button">
+      <Button onClick={() => signIn(location.pathname)} variant="link">
         用 m1ngsama ID 登录
-      </button>
+      </Button>
     </p>
   );
 }
@@ -476,44 +422,39 @@ function Home() {
         <SignedIn />
       </header>
       {person === null && (
-        <p className="card meta">登录后可以创建会议室。参加别人的会议只需打开对方发来的链接。</p>
+        <p className={`${card} meta`}>
+          登录后可以创建会议室。参加别人的会议只需打开对方发来的链接。
+        </p>
       )}
       {person && (
         <>
-          <form className="card" onSubmit={onCreate}>
+          <form className={card} onSubmit={onCreate}>
             <h2>新建会议室</h2>
-            <label className="field">
-              会议名称
-              <input maxLength={100} name="title" placeholder="例如：产品周会" required />
-            </label>
-            <label className="field">
-              会议室地址
-              <span className="affix">
-                <span aria-hidden="true">{location.host}/r/</span>
-                <input
-                  autoComplete="off"
-                  name="name"
-                  pattern="[a-z0-9][a-z0-9\-]{0,62}"
-                  placeholder="weekly"
-                  required
-                  title="小写字母、数字或连字符"
-                />
-              </span>
-            </label>
-            <label className="switch-row">
-              <span>
-                自动录音
-                <span className="meta">每场会议的音频保存在服务器上</span>
-              </span>
-              <input className="switch" name="record" role="switch" type="checkbox" />
-            </label>
-            <button className="primary large" type="submit">
+            <Field
+              label="会议名称"
+              maxLength={100}
+              name="title"
+              placeholder="例如：产品周会"
+              required
+            />
+            <Field
+              autoComplete="off"
+              label="会议室地址"
+              name="name"
+              pattern="[a-z0-9][a-z0-9\-]{0,62}"
+              placeholder="weekly"
+              prefix={`${location.host}/r/`}
+              required
+              title="小写字母、数字或连字符"
+            />
+            <Switch detail="每场会议的音频保存在服务器上" label="自动录音" name="record" />
+            <Button large type="submit" variant="primary">
               创建会议室
-            </button>
+            </Button>
             {createError.value && <p role="alert">{createError.value}</p>}
           </form>
           {myRooms.value.length > 0 && (
-            <section aria-label="我的会议室" className="rooms card">
+            <section aria-label="我的会议室" className={`rooms ${card}`}>
               <h2>我的会议室</h2>
               <ul>
                 {myRooms.value.map((r) => (
@@ -637,12 +578,10 @@ function RoomLobby() {
   if (room === null) {
     return (
       <main className="lobby">
-        <div className="empty card">
+        <div className={`empty ${card}`}>
           <h1>这个会议室不存在</h1>
           <p className="meta">请检查链接是否完整，或者联系发起会议的人。</p>
-          <a className="button" href="/">
-            返回首页
-          </a>
+          <ButtonLink href="/">返回首页</ButtonLink>
         </div>
       </main>
     );
@@ -664,21 +603,18 @@ function RoomLobby() {
             </p>
           )}
           {endedReason.value && <p role="alert">{endedReason.value}</p>}
-          <form className="card" onSubmit={onJoin}>
+          <form className={card} onSubmit={onJoin}>
             {person ? (
               <p className="as">
                 <Avatar name={person.name} />
                 将以 {person.name} 的身份加入
               </p>
             ) : (
-              <label className="field">
-                你的名字
-                <input autoComplete="name" maxLength={64} name="name" required />
-              </label>
+              <Field autoComplete="name" label="你的名字" maxLength={64} name="name" required />
             )}
-            <button className="primary large" type="submit">
+            <Button large type="submit" variant="primary">
               加入会议
-            </button>
+            </Button>
             {joinError.value && <p role="alert">{joinError.value}</p>}
           </form>
           <SignedIn />
@@ -710,21 +646,14 @@ function fileSize(bytes: number): string {
 
 function OwnerPanel({ room }: { room: RoomInfo }) {
   return (
-    <section aria-label="会议室设置" className="owner card">
+    <section aria-label="会议室设置" className={`owner ${card}`}>
       <h2>会议室设置</h2>
-      <label className="switch-row">
-        <span>
-          自动录音
-          <span className="meta">修改从下一场会议开始生效</span>
-        </span>
-        <input
-          checked={room.record}
-          className="switch"
-          onChange={() => toggleRecord(room)}
-          role="switch"
-          type="checkbox"
-        />
-      </label>
+      <Switch
+        checked={room.record}
+        detail="修改从下一场会议开始生效"
+        label="自动录音"
+        onChange={() => toggleRecord(room)}
+      />
       {ownerError.value && <p role="alert">{ownerError.value}</p>}
       <h2>录音</h2>
       {roomRecordings.value.length === 0 ? (
@@ -735,13 +664,9 @@ function OwnerPanel({ room }: { room: RoomInfo }) {
             <li key={m.id}>
               <div className="meeting-head">
                 <span>{dateTime.format(new Date(m.start))}</span>
-                <button
-                  className="plain danger"
-                  onClick={() => removeRecording(room, m)}
-                  type="button"
-                >
+                <Button onClick={() => removeRecording(room, m)} variant="danger-link">
                   删除
-                </button>
+                </Button>
               </div>
               <ul>
                 {m.files.map((f) => (
@@ -794,9 +719,9 @@ function Chat({ current }: { current: Session }) {
     <aside aria-label="聊天" className="chat panel">
       <header>
         <h2>聊天</h2>
-        <button aria-label="关闭聊天" className="icon-button" onClick={toggleChat} type="button">
+        <IconButton label="关闭聊天" onClick={toggleChat}>
           <Icon name="close" />
-        </button>
+        </IconButton>
       </header>
       <ol ref={list}>
         {messages.length === 0 && <li className="empty">还没有消息。消息只发给这场会议里的人。</li>}
@@ -894,14 +819,9 @@ function People({ current }: { current: Session }) {
     <aside aria-label="参会者" className="people panel">
       <header>
         <h2>参会者 · {peers.length + 1}</h2>
-        <button
-          aria-label="关闭参会者"
-          className="icon-button"
-          onClick={togglePeople}
-          type="button"
-        >
+        <IconButton label="关闭参会者" onClick={togglePeople}>
           <Icon name="close" />
-        </button>
+        </IconButton>
       </header>
       <ul>
         <li>
@@ -998,81 +918,6 @@ function StatsOverlay({ current }: { current: Session }) {
     );
   }
   return <pre className="stats">{lines.join("\n")}</pre>;
-}
-
-/**
- * A round icon button. children is its accessible name; the tooltip shows hint, or children
- * when there is none, and the shortcut key. off shows it in the color of a device that is
- * turned off; pressed, if given, makes it a toggle button.
- */
-function Control({
-  badge,
-  children,
-  disabled = false,
-  hint,
-  icon,
-  off = false,
-  onClick,
-  pressed,
-  shortcut,
-}: {
-  badge?: ComponentChildren;
-  children: ComponentChildren;
-  disabled?: boolean;
-  hint?: string | undefined;
-  icon: IconName;
-  off?: boolean;
-  onClick: () => void;
-  pressed?: boolean;
-  shortcut?: string;
-}) {
-  return (
-    <button
-      aria-pressed={pressed}
-      className={off ? "control off" : "control"}
-      disabled={disabled}
-      onClick={onClick}
-      type="button"
-    >
-      <Icon name={icon} />
-      <span className="visually-hidden">{children}</span>
-      <span aria-hidden="true" className="tip">
-        {hint ?? children}
-        {shortcut && <kbd>{shortcut}</kbd>}
-      </span>
-      {badge}
-    </button>
-  );
-}
-
-/** Closes a menu or panel on Escape and on a press outside root, which holds its toggle. */
-function useDismiss(
-  open: ReadonlySignal<boolean>,
-  close: () => void,
-  root: RefObject<HTMLElement | null>,
-) {
-  const shown = open.value;
-  useEffect(() => {
-    if (!shown) {
-      return undefined;
-    }
-    const onPointer = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) {
-        close();
-      }
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        close();
-      }
-    };
-    addEventListener("pointerdown", onPointer);
-    addEventListener("keydown", onKey);
-    return () => {
-      removeEventListener("pointerdown", onPointer);
-      removeEventListener("keydown", onKey);
-    };
-  }, [shown, close, root]);
 }
 
 const shareKinds: ReadonlyArray<{ kind: ShareKind; name: string; detail: string }> = [
@@ -1457,7 +1302,7 @@ function App() {
   return (
     <>
       <Page />
-      <ConfirmDialog />
+      <Confirmation />
     </>
   );
 }

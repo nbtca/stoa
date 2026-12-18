@@ -1,0 +1,16 @@
+@layer ui {
+  .avatar {
+    --hue: 220;
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 50%;
+    background: linear-gradient(180deg, hsl(var(--hue) 62% 60%), hsl(var(--hue) 55% 44%));
+    color: #fff;
+    font-size: var(--text-subhead);
+    font-weight: 600;
+    line-height: 1;
+  }
+}

@@ -1,0 +1,72 @@
+@layer ui {
+  .control {
+    position: relative;
+    width: 3rem;
+    min-height: 3rem;
+    padding: 0;
+    border-radius: var(--radius-full);
+    background: var(--bg-3);
+  }
+
+  .control:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--bg-3) 85%, var(--label));
+  }
+
+  .control[aria-pressed="true"] {
+    background: var(--label);
+    color: var(--bg);
+  }
+
+  .control[aria-pressed="true"]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--label) 88%, var(--bg));
+  }
+
+  .control:global(.off),
+  .control:global(.off):hover:not(:disabled) {
+    background: color-mix(in srgb, var(--red) 18%, transparent);
+    color: var(--red-text);
+  }
+
+  /* A label above a control, shown on hover or keyboard focus after a short delay. */
+  .tip {
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 0.625rem);
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.375rem 0.625rem;
+    border-radius: var(--radius-s);
+    background: var(--material-thick);
+    backdrop-filter: blur(20px) saturate(1.8);
+    box-shadow: var(--shadow-overlay);
+    color: var(--label);
+    font-size: var(--text-footnote);
+    font-weight: 510;
+    white-space: nowrap;
+    opacity: 0;
+    translate: -50% 4px;
+    transition:
+      opacity var(--duration-150) var(--ease),
+      translate var(--duration-150) var(--ease-out);
+    pointer-events: none;
+  }
+
+  .tip kbd {
+    min-width: 1.25rem;
+    padding: 0.0625rem 0.3125rem;
+    border-radius: 4px;
+    background: var(--fill);
+    color: var(--label-2);
+    font-size: var(--text-caption);
+    text-align: center;
+  }
+
+  .control:hover .tip,
+  .control:focus-visible .tip {
+    opacity: 1;
+    translate: -50% 0;
+    transition-delay: 400ms;
+  }
+}

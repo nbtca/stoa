@@ -1,0 +1,31 @@
+@layer ui {
+  /* A device picker: an icon, the native select, and a chevron. */
+  .select {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .select > :global(.icon) {
+    position: absolute;
+    left: 0.75rem;
+    width: 1.125rem;
+    height: 1.125rem;
+    color: var(--label-2);
+    pointer-events: none;
+  }
+
+  .select > :global(.icon):last-child {
+    left: auto;
+    right: 0.75rem;
+    width: 1rem;
+    height: 1rem;
+  }
+
+  .select select {
+    min-height: 2.5rem;
+    padding-left: 2.5rem;
+    font-size: var(--text-subhead);
+    text-overflow: ellipsis;
+  }
+}

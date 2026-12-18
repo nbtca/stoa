@@ -456,7 +456,7 @@
     background: radial-gradient(circle at 50% 40%, #2c2c2e, #1c1c1e 70%);
   }
 
-  .tile .avatar .initial {
+  .tile .avatar .avatar-circle {
     width: clamp(3rem, 32cqmin, 7.5rem);
     height: clamp(3rem, 32cqmin, 7.5rem);
     font-size: clamp(1.25rem, 13cqmin, 3rem);
@@ -662,19 +662,6 @@
     gap: 0.25rem;
   }
 
-  .control {
-    position: relative;
-    width: 3rem;
-    min-height: 3rem;
-    padding: 0;
-    border-radius: var(--radius-full);
-    background: var(--bg-3);
-  }
-
-  .control:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--bg-3) 85%, var(--label));
-  }
-
   .bar-side .control {
     width: 2.75rem;
     min-height: 2.75rem;
@@ -687,84 +674,26 @@
     color: var(--label);
   }
 
-  .control[aria-pressed="true"] {
-    background: var(--label);
-    color: var(--bg);
-  }
-
-  .control[aria-pressed="true"]:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--label) 88%, var(--bg));
-  }
-
   .bar-side .control[aria-pressed="true"],
   .bar-side .control[aria-pressed="true"]:hover:not(:disabled) {
     background: color-mix(in srgb, var(--blue) 18%, transparent);
     color: var(--blue-text);
   }
 
-  .control.off,
-  .control.off:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--red) 18%, transparent);
-    color: var(--red-text);
-  }
-
-  /* A label above a control, shown on hover or keyboard focus after a short delay. */
-  .tip {
-    position: absolute;
-    left: 50%;
-    bottom: calc(100% + 0.625rem);
-    z-index: 10;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.375rem 0.625rem;
-    border-radius: var(--radius-s);
-    background: var(--material-thick);
-    backdrop-filter: blur(20px) saturate(1.8);
-    box-shadow: var(--shadow-overlay);
-    color: var(--label);
-    font-size: var(--text-footnote);
-    font-weight: 510;
-    white-space: nowrap;
-    opacity: 0;
-    translate: -50% 4px;
-    transition:
-      opacity var(--duration-150) var(--ease),
-      translate var(--duration-150) var(--ease-out);
-    pointer-events: none;
-  }
-
-  .bar-side .anchor:last-of-type .tip,
-  .bar-side > .control:last-child .tip {
+  .bar-side .anchor:last-of-type .control-tip,
+  .bar-side > .control:last-child .control-tip {
     left: auto;
     right: 0;
     translate: 0 4px;
   }
 
-  .tip kbd {
-    min-width: 1.25rem;
-    padding: 0.0625rem 0.3125rem;
-    border-radius: 4px;
-    background: var(--fill);
-    color: var(--label-2);
-    font-size: var(--text-caption);
-    text-align: center;
-  }
-
-  .control:hover .tip,
-  .control:focus-visible .tip {
-    opacity: 1;
-    translate: -50% 0;
-    transition-delay: 400ms;
-  }
-
-  .bar-side > .control:last-child:hover .tip,
-  .bar-side > .control:last-child:focus-visible .tip {
+  .bar-side > .control:last-child:hover .control-tip,
+  .bar-side > .control:last-child:focus-visible .control-tip {
     translate: 0 0;
   }
 
-  .split:has(.menu) .tip,
-  .anchor:has(.devices) .tip {
+  .split:has(.menu) .control-tip,
+  .anchor:has(.devices) .control-tip {
     opacity: 0;
   }
 
@@ -1269,7 +1198,7 @@
     .split-toggle {
       display: none;
     }
-    .tip {
+    .control-tip {
       display: none;
     }
   }
@@ -1285,44 +1214,6 @@
     color: var(--red-text);
     font-size: var(--text-footnote);
     font-weight: 590;
-  }
-
-  /* The confirmation dialog, in the shape of an Apple alert. */
-
-  dialog.confirm {
-    width: min(20rem, calc(100vw - 2.5rem));
-    padding: 1.25rem 1.25rem 1rem;
-    border: 0;
-    border-radius: var(--radius-xl);
-    background: var(--material-thick);
-    backdrop-filter: blur(30px) saturate(1.8);
-    box-shadow: var(--shadow-overlay);
-    color: var(--label);
-    text-align: center;
-    animation: alert var(--duration-250) var(--ease-out);
-  }
-
-  dialog.confirm::backdrop {
-    background: rgb(0 0 0 / 0.4);
-    animation: fade var(--duration-250) var(--ease);
-  }
-
-  dialog.confirm h2 {
-    font-size: var(--text-body);
-    font-weight: 650;
-  }
-
-  dialog.confirm p {
-    margin-top: 0.375rem;
-    color: var(--label-2);
-    font-size: var(--text-footnote);
-  }
-
-  dialog.confirm .actions {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0.5rem;
-    margin-top: 1.25rem;
   }
 
   /* The numbers of the shared screen; shown only when the address has ?stats. */
