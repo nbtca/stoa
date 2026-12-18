@@ -1,127 +1,79 @@
-import { type Signal, signal } from "@preact/signals";
+import type { ReadonlySignal } from "@preact/signals";
 import { type ComponentChildren, type RefObject, render } from "preact";
 import { useCallback, useEffect, useRef } from "preact/hooks";
-import {
-  createRoom,
-  deleteRecording,
-  errorMessage,
-  me as fetchMe,
-  type Me,
-  myRooms as fetchMyRooms,
-  type RecordedMeeting,
-  recordingURL,
-  recordings as fetchRecordings,
-  room as fetchRoom,
-  type RoomInfo,
-  setRecord,
-  signIn,
-  signOut,
-} from "./api.ts";
+import { type RecordedMeeting, recordingURL, type RoomInfo, signIn, signOut } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { type Layer, watchLayer } from "./media/layers.ts";
-import { type ChatMessage, type Peer, Session, type ShareKind } from "./media/session.ts";
+import type { ChatMessage, Peer, Session, ShareKind } from "./media/session.ts";
 import { useSpeaking, useTalkingWhileMuted } from "./media/speaking.ts";
+import { ask, asking, dismiss } from "./stores/confirm.ts";
+import { chooseInput, chooseSpeaker, devices, loadDevices, speaker } from "./stores/devices.ts";
+import {
+  arrange,
+  gridPage,
+  peerOrder,
+  promoteSpeaker,
+  setTalked,
+  showPage,
+  tilesPerPage,
+} from "./stores/grid.ts";
+import {
+  audioBlocked,
+  chooseShareKind,
+  choosePreviewDevice,
+  endedReason,
+  join,
+  joinError,
+  leave,
+  openPreview,
+  preview,
+  previewNotice,
+  session,
+  setAudioBlocked,
+  setWant,
+  shareKind,
+  wantCamera,
+  wantMic,
+} from "./stores/meeting.ts";
+import {
+  chatOpen,
+  devicesOpen,
+  peopleOpen,
+  pinned,
+  setDevicesOpen,
+  setShareMenuOpen,
+  shareMenuOpen,
+  showToast,
+  toast,
+  toggleChat,
+  togglePeople,
+  togglePin,
+  unread,
+} from "./stores/panels.ts";
+import {
+  create,
+  createError,
+  currentRoom,
+  load,
+  me,
+  myRooms,
+  ownerError,
+  removeRecording as deleteRecordingNow,
+  roomFromPath,
+  roomRecordings,
+  toggleRecord,
+} from "./stores/room.ts";
 import "./styles/layers.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/ui.css";
 import "./styles/features.css";
 
-const session = signal<Session | null>(null);
-const joinError = signal<string | null>(null);
-const chatOpen = signal(false);
-const peopleOpen = signal(false);
-/** The grid page being shown, from 0. */
-const gridPage = signal(0);
-// LiveKit and Meet show about this many tiles a page; more makes faces too small to read.
-const tilesPerPage = 9;
-/** Milliseconds of sound from each remote person in the last 1.5 s, by peer id. */
-const talked = new Map<string, number>();
-// Someone on another page with this much sound in the last 1.5 s moves onto the page being
-// viewed. Coughs, typing, and other short sounds reorder nothing.
-const promoteMs = 1000;
-/** Remote people in grid order, by id. People missing from it follow in joining order. */
-const peerOrder = signal<ReadonlyArray<string>>([]);
-
-/** ids in the order of order, followed by the ids that order lacks. */
-function arrange(order: ReadonlyArray<string>, ids: ReadonlyArray<string>): Array<string> {
-  const present = new Set(ids);
-  const kept = order.filter((id) => present.has(id));
-  const known = new Set(kept);
-  return [...kept, ...ids.filter((id) => !known.has(id))];
-}
-
-/**
- * The grid order after one person talking on another page trades places with the quietest
- * remote person on page, the last of equals, or null if nobody moves. first is the grid
- * index of ids[0].
- */
-function promote(ids: ReadonlyArray<string>, first: number, page: number): Array<string> | null {
-  const start = page * tilesPerPage;
-  const end = start + tilesPerPage;
-  const from = ids.findIndex((id, i) => {
-    const at = first + i;
-    return (talked.get(id) ?? 0) >= promoteMs && (at < start || at >= end);
-  });
-  const speaker = ids[from];
-  if (speaker === undefined) {
-    return null;
-  }
-  let to = -1;
-  let least = promoteMs;
-  for (let at = Math.min(end, first + ids.length) - 1; at >= Math.max(start, first); at--) {
-    const ms = talked.get(ids[at - first] ?? "") ?? 0;
-    if (ms < least) {
-      least = ms;
-      to = at - first;
-    }
-  }
-  const quiet = ids[to];
-  if (quiet === undefined) {
-    return null;
-  }
-  const next = [...ids];
-  next[to] = speaker;
-  next[from] = quiet;
-  return next;
-}
-/** Chat messages from others that arrived while the chat was closed. */
-const unread = signal(0);
-/** The browser refused to play sound until the person interacts with the page. */
-const audioBlocked = signal(false);
-
 function unblockAudio() {
   for (const el of document.querySelectorAll<HTMLAudioElement>(".tile audio")) {
     void el.play().catch(() => undefined);
   }
-  audioBlocked.value = false;
-}
-
-/** The tile shown large, by key, or null to follow screen shares. Only this viewer sees it. */
-const pinned = signal<string | null>(null);
-
-function togglePin(key: string) {
-  pinned.value = pinned.value === key ? null : key;
-}
-
-/** A short confirmation, such as a copied link, cleared after a few seconds. */
-const toast = signal<string | null>(null);
-let toastTimer: ReturnType<typeof setTimeout> | undefined;
-
-function showToast(text: string) {
-  toast.value = text;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toast.value = null;
-  }, 2500);
-}
-
-/** A question shown in the confirmation dialog, with the action to run if accepted. */
-type Ask = { title: string; detail: string; action: string; run: () => void };
-const asking = signal<Ask | null>(null);
-
-function ask(question: Ask) {
-  asking.value = question;
+  setAudioBlocked(false);
 }
 
 function ConfirmDialog() {
@@ -149,9 +101,7 @@ function ConfirmDialog() {
           close();
         }
       }}
-      onClose={() => {
-        asking.value = null;
-      }}
+      onClose={dismiss}
       ref={ref}
     >
       <h2 id="confirm-title">{question.title}</h2>
@@ -181,234 +131,6 @@ function copyLink() {
     () => showToast("会议链接已复制"),
     () => showToast(`复制失败，请手动复制：${url}`),
   );
-}
-
-function togglePeople() {
-  peopleOpen.value = !peopleOpen.value;
-  if (peopleOpen.value) {
-    chatOpen.value = false;
-  }
-}
-
-function toggleChat() {
-  chatOpen.value = !chatOpen.value;
-  if (chatOpen.value) {
-    unread.value = 0;
-    peopleOpen.value = false;
-  }
-}
-const devicesOpen = signal(false);
-/** What I am about to share: text and documents, or video and animation. */
-const shareKind = signal<ShareKind>("text");
-const devices = signal<ReadonlyArray<MediaDeviceInfo>>([]);
-/** The chosen speaker, or "" for the system default. */
-const speaker = signal(localStorage.getItem("stoa.audiooutput") ?? "");
-/** undefined while loading, null for a guest. */
-const me = signal<Me | null | undefined>(undefined);
-/** The room at /r/<name>: undefined while loading, null if it does not exist. */
-const currentRoom = signal<RoomInfo | null | undefined>(undefined);
-const myRooms = signal<ReadonlyArray<RoomInfo>>([]);
-/** The camera and microphone shown in the lobby, handed to the meeting on joining. */
-const preview = signal<MediaStream | null>(null);
-const previewNotice = signal<string | null>(null);
-// Whether to join with the microphone and camera on, remembered between meetings.
-const wantMic = signal(localStorage.getItem("stoa.mic") !== "off");
-const wantCamera = signal(localStorage.getItem("stoa.camera") !== "off");
-let previewOpening: Promise<void> | null = null;
-/** Shown on the room page after a session ends, such as being removed. */
-const endedReason = signal<string | null>(null);
-/** The current room's recordings, loaded only for its owner. */
-const roomRecordings = signal<ReadonlyArray<RecordedMeeting>>([]);
-const ownerError = signal<string | null>(null);
-
-function roomFromPath(): string | null {
-  const match = /^\/r\/([a-z0-9][a-z0-9-]{0,62})$/.exec(location.pathname);
-  return match?.[1] ?? null;
-}
-
-async function load() {
-  me.value = await fetchMe().catch(() => null);
-  const name = roomFromPath();
-  if (name) {
-    currentRoom.value = await fetchRoom(name).catch(() => null);
-    await loadRecordings();
-  } else if (me.value) {
-    myRooms.value = await fetchMyRooms().catch(() => []);
-  }
-}
-
-async function loadRecordings() {
-  const room = currentRoom.value;
-  if (!room?.mine) {
-    return;
-  }
-  try {
-    roomRecordings.value = await fetchRecordings(room.name);
-  } catch (error) {
-    ownerError.value = errorMessage(error, "暂时无法读取录音列表");
-  }
-}
-
-function preferred(kind: "audioinput" | "videoinput"): MediaTrackConstraints | boolean {
-  const id = localStorage.getItem(`stoa.${kind}`);
-  return id ? { deviceId: { ideal: id } } : true;
-}
-
-// Someone without a camera, or who refused one, still joins with what the browser allows.
-async function openMedia(): Promise<MediaStream> {
-  const audio = preferred("audioinput");
-  const video = preferred("videoinput");
-  for (const constraints of [{ audio, video }, { audio }, { video }]) {
-    try {
-      return await navigator.mediaDevices.getUserMedia(constraints);
-    } catch {
-      // Try with fewer devices.
-    }
-  }
-  return new MediaStream();
-}
-
-function mediaNotice(stream: MediaStream): string | null {
-  const audio = stream.getAudioTracks().length > 0;
-  const video = stream.getVideoTracks().length > 0;
-  if (!audio && !video) {
-    return "无法使用摄像头和麦克风，你可以看和听，但别人看不到也听不到你";
-  }
-  if (!audio) {
-    return "无法使用麦克风，别人听不到你";
-  }
-  return video ? null : "无法使用摄像头，别人只能听到你的声音";
-}
-
-/** Asks for the camera and microphone once, for the lobby preview. */
-function openPreview(): Promise<void> {
-  if (preview.value) {
-    return Promise.resolve();
-  }
-  previewOpening ??= openMedia()
-    .then((stream) => {
-      for (const track of stream.getTracks()) {
-        track.enabled = track.kind === "audio" ? wantMic.value : wantCamera.value;
-      }
-      preview.value = stream;
-      previewNotice.value = mediaNotice(stream);
-      void loadDevices();
-    })
-    .finally(() => {
-      previewOpening = null;
-    });
-  return previewOpening;
-}
-
-function setWant(kind: "audio" | "video", on: boolean) {
-  (kind === "audio" ? wantMic : wantCamera).value = on;
-  localStorage.setItem(kind === "audio" ? "stoa.mic" : "stoa.camera", on ? "on" : "off");
-  for (const track of preview.value?.getTracks() ?? []) {
-    if (track.kind === kind) {
-      track.enabled = on;
-    }
-  }
-}
-
-async function choosePreviewDevice(kind: "audioinput" | "videoinput", id: string) {
-  const stream = preview.value;
-  if (!stream) {
-    return;
-  }
-  const media = kind === "audioinput" ? "audio" : "video";
-  const old = stream.getTracks().find((t) => t.kind === media);
-  if (old?.getSettings().deviceId === id) {
-    return;
-  }
-  try {
-    const fresh = await navigator.mediaDevices.getUserMedia({
-      [media]: { deviceId: { exact: id } },
-    });
-    const track = fresh.getTracks()[0];
-    if (!track) {
-      return;
-    }
-    track.enabled = media === "audio" ? wantMic.value : wantCamera.value;
-    if (old) {
-      stream.removeTrack(old);
-      old.stop();
-    }
-    stream.addTrack(track);
-    localStorage.setItem(`stoa.${kind}`, id);
-    preview.value = new MediaStream(stream.getTracks());
-    previewNotice.value = mediaNotice(preview.value);
-  } catch (error) {
-    previewNotice.value = errorMessage(
-      error,
-      media === "audio" ? "无法使用这个麦克风" : "无法使用这个摄像头",
-    );
-  }
-}
-
-async function join(room: string, name: string) {
-  joinError.value = null;
-  endedReason.value = null;
-  await openPreview();
-  const stream = preview.value ?? new MediaStream();
-  preview.value = null;
-  const current = new Session(room, name, stream);
-  current.setMic(wantMic.value && stream.getAudioTracks().length > 0);
-  current.setCamera(wantCamera.value && stream.getVideoTracks().length > 0);
-  current.notice.value = mediaNotice(stream);
-  session.value = current;
-  unread.value = 0;
-  let seen = 0;
-  current.chat.subscribe((messages) => {
-    const last = messages.at(-1);
-    if (last && last.seq >= seen) {
-      seen = last.seq + 1;
-      if (!chatOpen.value && !last.mine) {
-        unread.value++;
-      }
-    }
-  });
-  current.state.subscribe((state) => {
-    if (state === "closed" && session.value === current) {
-      endedReason.value = current.error.value;
-      leave();
-    }
-  });
-}
-
-function leave() {
-  session.value?.close();
-  for (const track of session.value?.local.value.getTracks() ?? []) {
-    track.stop();
-  }
-  session.value = null;
-  void loadRecordings();
-  chatOpen.value = false;
-  peopleOpen.value = false;
-  devicesOpen.value = false;
-}
-
-async function loadDevices() {
-  devices.value = await navigator.mediaDevices.enumerateDevices();
-}
-
-navigator.mediaDevices?.addEventListener("devicechange", () => void loadDevices());
-
-function chooseSpeaker(choice: string) {
-  const id = choice === "default" ? "" : choice;
-  speaker.value = id;
-  localStorage.setItem("stoa.audiooutput", id);
-}
-
-function chooseInput(current: Session, kind: "audioinput" | "videoinput", id: string) {
-  current
-    .useDevice(kind === "audioinput" ? "audio" : "video", id)
-    .then(() => localStorage.setItem(`stoa.${kind}`, id))
-    .catch((error: unknown) => {
-      current.error.value = errorMessage(
-        error,
-        kind === "audioinput" ? "无法使用这个麦克风" : "无法使用这个摄像头",
-      );
-    });
 }
 
 const deviceIcons: Record<MediaDeviceKind, IconName> = {
@@ -532,7 +254,7 @@ function Audio({ stream }: { stream: MediaStream | null }) {
       if (track) {
         el.play().catch((error: unknown) => {
           if (error instanceof DOMException && error.name === "NotAllowedError") {
-            audioBlocked.value = true;
+            setAudioBlocked(true);
           }
         });
       }
@@ -686,16 +408,7 @@ function RemoteTile({
   pinned: boolean;
 }) {
   const onLayer = useCallback((layer: Layer) => current.setLayer(peer, layer), [current, peer]);
-  const onTalk = useCallback(
-    (ms: number) => {
-      if (ms > 0) {
-        talked.set(peer.id, ms);
-      } else {
-        talked.delete(peer.id);
-      }
-    },
-    [peer.id],
-  );
+  const onTalk = useCallback((ms: number) => setTalked(peer.id, ms), [peer.id]);
   const moderating = current.self.value?.moderator === true;
   return (
     <Tile
@@ -747,20 +460,10 @@ function SignedIn() {
   );
 }
 
-const createError = signal<string | null>(null);
-
 function onCreate(event: SubmitEvent) {
   event.preventDefault();
   const data = new FormData(event.currentTarget as HTMLFormElement);
-  const name = String(data.get("name"));
-  createError.value = null;
-  createRoom(name, String(data.get("title")).trim(), data.get("record") === "on")
-    .then(() => {
-      location.href = `/r/${name}`;
-    })
-    .catch((error: unknown) => {
-      createError.value = errorMessage(error, "暂时无法创建会议室");
-    });
+  create(String(data.get("name")), String(data.get("title")).trim(), data.get("record") === "on");
 }
 
 function Home() {
@@ -847,9 +550,7 @@ function onJoin(event: SubmitEvent) {
 
 function Preview() {
   useEffect(() => {
-    openPreview().catch((error: unknown) => {
-      previewNotice.value = errorMessage(error, "无法打开摄像头和麦克风");
-    });
+    void openPreview();
   }, []);
   const stream = preview.value;
   const camera = wantCamera.value;
@@ -988,17 +689,6 @@ function RoomLobby() {
   );
 }
 
-function toggleRecord(room: RoomInfo) {
-  ownerError.value = null;
-  setRecord(room.name, !room.record)
-    .then(() => {
-      currentRoom.value = { ...room, record: !room.record };
-    })
-    .catch((error: unknown) => {
-      ownerError.value = errorMessage(error, "暂时无法修改录制设置");
-    });
-}
-
 function removeRecording(room: RoomInfo, meeting: RecordedMeeting) {
   ask({
     title: "删除这场会议的全部录音？",
@@ -1006,17 +696,6 @@ function removeRecording(room: RoomInfo, meeting: RecordedMeeting) {
     action: "删除",
     run: () => deleteRecordingNow(room, meeting),
   });
-}
-
-function deleteRecordingNow(room: RoomInfo, meeting: RecordedMeeting) {
-  ownerError.value = null;
-  deleteRecording(room.name, meeting.id)
-    .then(() => {
-      roomRecordings.value = roomRecordings.value.filter((m) => m.id !== meeting.id);
-    })
-    .catch((error: unknown) => {
-      ownerError.value = errorMessage(error, "暂时无法删除录音");
-    });
 }
 
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
@@ -1367,7 +1046,11 @@ function Control({
 }
 
 /** Closes a menu or panel on Escape and on a press outside root, which holds its toggle. */
-function useDismiss(open: Signal<boolean>, root: RefObject<HTMLElement | null>) {
+function useDismiss(
+  open: ReadonlySignal<boolean>,
+  close: () => void,
+  root: RefObject<HTMLElement | null>,
+) {
   const shown = open.value;
   useEffect(() => {
     if (!shown) {
@@ -1375,12 +1058,12 @@ function useDismiss(open: Signal<boolean>, root: RefObject<HTMLElement | null>) 
     }
     const onPointer = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) {
-        open.value = false;
+        close();
       }
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        open.value = false;
+        close();
       }
     };
     addEventListener("pointerdown", onPointer);
@@ -1389,19 +1072,20 @@ function useDismiss(open: Signal<boolean>, root: RefObject<HTMLElement | null>) 
       removeEventListener("pointerdown", onPointer);
       removeEventListener("keydown", onKey);
     };
-  }, [shown, open, root]);
+  }, [shown, close, root]);
 }
-
-const shareMenuOpen = signal(false);
 
 const shareKinds: ReadonlyArray<{ kind: ShareKind; name: string; detail: string }> = [
   { kind: "text", name: "文字和文档", detail: "字迹清晰，适合代码、表格和幻灯片" },
   { kind: "motion", name: "视频和动画", detail: "画面流畅，适合播放视频和演示操作" },
 ];
 
+const closeShareMenu = () => setShareMenuOpen(false);
+const closeDevices = () => setDevicesOpen(false);
+
 function ShareControl({ current }: { current: Session }) {
   const root = useRef<HTMLDivElement>(null);
-  useDismiss(shareMenuOpen, root);
+  useDismiss(shareMenuOpen, closeShareMenu, root);
   const joined = current.state.value === "joined";
   const sharing = current.screen.value !== null;
   const other = current.sharer();
@@ -1422,7 +1106,7 @@ function ShareControl({ current }: { current: Session }) {
           aria-label="选择共享内容"
           className="split-toggle"
           disabled={!joined || other !== undefined}
-          onClick={() => (shareMenuOpen.value = !shareMenuOpen.value)}
+          onClick={() => setShareMenuOpen(!shareMenuOpen.value)}
           type="button"
         >
           <Icon name="chevronDown" />
@@ -1436,8 +1120,8 @@ function ShareControl({ current }: { current: Session }) {
                 checked={shareKind.value === k.kind}
                 name="share-kind"
                 onChange={() => {
-                  shareKind.value = k.kind;
-                  shareMenuOpen.value = false;
+                  chooseShareKind(k.kind);
+                  closeShareMenu();
                 }}
                 type="radio"
               />
@@ -1456,13 +1140,13 @@ function ShareControl({ current }: { current: Session }) {
 
 function DevicesControl({ current }: { current: Session }) {
   const root = useRef<HTMLDivElement>(null);
-  useDismiss(devicesOpen, root);
+  useDismiss(devicesOpen, closeDevices, root);
   return (
     <div className="anchor" ref={root}>
       <Control
         icon="settings"
         onClick={() => {
-          devicesOpen.value = !devicesOpen.value;
+          setDevicesOpen(!devicesOpen.value);
           if (devicesOpen.value) {
             void loadDevices();
           }
@@ -1569,10 +1253,7 @@ function Meeting({ current }: { current: Session }) {
     }
     const timer = setInterval(() => {
       const l = layoutRef.current;
-      const next = promote(l.ids, l.first, l.page);
-      if (next) {
-        peerOrder.value = next;
-      }
+      promoteSpeaker(l.ids, l.first, l.page);
     }, 250);
     return () => clearInterval(timer);
   }, [paged]);
@@ -1608,7 +1289,7 @@ function Meeting({ current }: { current: Session }) {
               <button
                 aria-label="上一页"
                 disabled={page === 0}
-                onClick={() => (gridPage.value = page - 1)}
+                onClick={() => showPage(page - 1)}
                 type="button"
               >
                 <Icon name="chevronLeft" />
@@ -1619,7 +1300,7 @@ function Meeting({ current }: { current: Session }) {
               <button
                 aria-label="下一页"
                 disabled={page === pages - 1}
-                onClick={() => (gridPage.value = page + 1)}
+                onClick={() => showPage(page + 1)}
                 type="button"
               >
                 <Icon name="chevronRight" />
