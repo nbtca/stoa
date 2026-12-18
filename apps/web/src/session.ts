@@ -1,5 +1,12 @@
 import { type Signal, signal } from "@preact/signals";
 import { withOpusParams } from "./sdp.ts";
+import {
+  type Counter,
+  type ReceiveSample,
+  receiveSamples,
+  type SendSample,
+  sendSample,
+} from "./stats.ts";
 
 import type { Layer } from "./layers.ts";
 
@@ -52,6 +59,9 @@ const cameraEncodings: Array<RTCRtpEncodingParameters> = [
   { rid: "l", scaleResolutionDownBy: 4, maxBitrate: 150_000 },
   { rid: "h", maxBitrate: 1_200_000 },
 ];
+
+// How often the stats of the shared screen are read.
+const statsEvery = 5000;
 
 // The server lets one person share at a time, so a room has one screen stream and every
 // viewer gets a copy of it. This caps the copy. The "detail" content hint makes Chrome keep
@@ -144,6 +154,10 @@ export class Session {
   readonly notice = signal<string | null>(null);
   /** The camera and microphone being sent, replaced with a new stream when a device changes. */
   readonly local: Signal<MediaStream>;
+  /** The encoder and uplink numbers of my shared screen, or null when I am not sharing. */
+  readonly sendStats = signal<SendSample | null>(null);
+  /** The numbers of every video stream I receive while someone shares a screen. */
+  readonly receiveStats = signal<ReadonlyArray<ReceiveSample>>([]);
 
   #local: MediaStream;
 
@@ -172,6 +186,9 @@ export class Session {
   // One publisher offer is outstanding at a time; changes made meanwhile trigger one more.
   #offering = false;
   #reoffer = false;
+  // Totals from the last stats reading, to turn byte counts into rates.
+  #counters = new Map<string, Counter>();
+  #statsTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(room: string, name: string, local: MediaStream) {
     this.#local = local;
@@ -184,6 +201,7 @@ export class Session {
       this.#sources.set(track.id, track.kind === "video" ? "camera" : "microphone");
     }
     this.#connect();
+    this.#statsTimer = setInterval(() => void this.#readStats(), statsEvery);
   }
 
   #connect() {
@@ -301,11 +319,43 @@ export class Session {
   close() {
     this.state.value = "closed";
     clearTimeout(this.#retryTimer);
+    clearInterval(this.#statsTimer);
     for (const track of this.screen.value?.getTracks() ?? []) {
       track.stop();
     }
     this.screen.value = null;
     this.#disconnect();
+  }
+
+  // Reads how the shared screen is doing: the encoder and uplink numbers from whoever shares,
+  // and the numbers of the received video from everyone else. Read-only, for finding where
+  // the picture gets squeezed.
+  async #readStats() {
+    if (this.state.value !== "joined") {
+      return;
+    }
+    const generation = this.#generation;
+    try {
+      const sender = this.#screenSenders.find((s) => s.track?.kind === "video");
+      if (sender) {
+        const sample = sendSample(await sender.getStats(), this.#counters);
+        if (generation === this.#generation) {
+          this.sendStats.value = sample ?? null;
+        }
+      } else {
+        this.sendStats.value = null;
+      }
+      if ([...this.peers.value.values()].some((peer) => peer.screen)) {
+        const samples = receiveSamples(await this.#sub.getStats(), this.#counters);
+        if (generation === this.#generation) {
+          this.receiveStats.value = samples;
+        }
+      } else {
+        this.receiveStats.value = [];
+      }
+    } catch {
+      // The connection closed while reading; the next interval reads the new one.
+    }
   }
 
   #fail(message: string) {

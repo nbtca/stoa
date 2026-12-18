@@ -1124,6 +1124,28 @@ function MutedTalkNotice({ current }: { current: Session }) {
   );
 }
 
+// Shown only when the address has ?stats: the numbers of the shared screen, for finding where
+// it gets squeezed. Nothing is shown to people who do not ask for it.
+const showStats = new URLSearchParams(location.search).has("stats");
+
+function StatsOverlay({ current }: { current: Session }) {
+  const send = current.sendStats.value;
+  const receive = current.receiveStats.value;
+  if (!showStats || (!send && receive.length === 0)) {
+    return null;
+  }
+  const lines = receive.map(
+    (r) =>
+      `接收 ${r.kbps} kbit/s ${r.width}x${r.height} ${r.fps} fps 丢包 ${r.lost} 抖动 ${r.jitterMs} ms 丢帧 ${r.framesDropped}`,
+  );
+  if (send) {
+    lines.unshift(
+      `发送 ${send.kbps}/${send.targetKbps} kbit/s ${send.width}x${send.height} ${send.fps} fps 限制 ${send.limit} RTT ${send.rttMs} ms`,
+    );
+  }
+  return <pre className="stats">{lines.join("\n")}</pre>;
+}
+
 function Meeting({ current }: { current: Session }) {
   useShortcuts(current);
   const title = currentRoom.value?.title ?? "会议";
@@ -1285,6 +1307,7 @@ function Meeting({ current }: { current: Session }) {
           </button>
         </div>
       )}
+      <StatsOverlay current={current} />
       {chatOpen.value && <Chat current={current} />}
       {peopleOpen.value && <People current={current} />}
       {devicesOpen.value && <Devices current={current} />}
