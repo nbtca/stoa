@@ -5,6 +5,7 @@ import { Field } from "../ui/field.tsx";
 import { Icon } from "../ui/icon.tsx";
 import { Switch } from "../ui/switch.tsx";
 import { SignedIn } from "./account.tsx";
+import styles from "./lobby.module.css";
 
 function onCreate(event: SubmitEvent) {
   event.preventDefault();
@@ -15,10 +16,12 @@ function onCreate(event: SubmitEvent) {
 export function Home() {
   const person = me.value;
   return (
-    <main className="lobby home">
-      <header className="hero">
-        <h1 className="brand">Stoa</h1>
-        <p className="tagline">在浏览器里开视频会议。参会的人打开链接就能加入，不用装任何软件。</p>
+    <main className={`${styles.lobby} ${styles.home}`}>
+      <header className={styles.hero}>
+        <h1 className={styles.brand}>Stoa</h1>
+        <p className={styles.tagline}>
+          在浏览器里开视频会议。参会的人打开链接就能加入，不用装任何软件。
+        </p>
         <SignedIn />
       </header>
       {person === null && (
@@ -54,16 +57,16 @@ export function Home() {
             {createError.value && <p role="alert">{createError.value}</p>}
           </form>
           {myRooms.value.length > 0 && (
-            <section aria-label="我的会议室" className={`rooms ${card}`}>
+            <section aria-label="我的会议室" className={`${styles.rooms} ${card}`}>
               <h2>我的会议室</h2>
               <ul>
                 {myRooms.value.map((r) => (
                   <li key={r.name}>
                     <a href={`/r/${r.name}`}>
-                      <span className="title">{r.title}</span>
+                      <span className={styles.title}>{r.title}</span>
                       <span className="meta">
                         /r/{r.name}
-                        {r.record && <span className="tag">录音</span>}
+                        {r.record && <span className={styles.tag}>录音</span>}
                       </span>
                       <Icon name="chevronRight" />
                     </a>

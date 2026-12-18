@@ -32,6 +32,7 @@ import { Switch } from "../ui/switch.tsx";
 import { DeviceSelect } from "../views/device-select.tsx";
 import { Tile } from "../views/tile.tsx";
 import { SignedIn } from "./account.tsx";
+import styles from "./lobby.module.css";
 
 function onJoin(event: SubmitEvent) {
   event.preventDefault();
@@ -55,8 +56,8 @@ function Preview() {
   const mic = stream?.getAudioTracks()[0]?.getSettings().deviceId ?? "";
   const cam = stream?.getVideoTracks()[0]?.getSettings().deviceId ?? "";
   return (
-    <section aria-label="会前检查" className="preview">
-      <div className="preview-stage">
+    <section aria-label="会前检查" className={`preview ${styles.preview}`}>
+      <div className={styles.previewStage}>
         <Tile
           cameraOff={!camera}
           hand={false}
@@ -67,11 +68,11 @@ function Preview() {
           stream={stream}
         />
         {stream === null && !previewNotice.value && (
-          <p className="preview-wait" role="status">
+          <p className={styles.previewWait} role="status">
             正在打开摄像头和麦克风……
           </p>
         )}
-        <div className="preview-controls">
+        <div className={styles.previewControls}>
           <Control
             disabled={!hasMic}
             icon={wantMic.value && hasMic ? "mic" : "micOff"}
@@ -92,7 +93,7 @@ function Preview() {
           </Control>
         </div>
       </div>
-      <div className="preview-devices">
+      <div className={styles.previewDevices}>
         {hasMic && (
           <DeviceSelect
             kind="audioinput"
@@ -119,7 +120,9 @@ function Preview() {
         )}
       </div>
       {previewNotice.value && <p role="status">{previewNotice.value}</p>}
-      {hasMic && wantMic.value && <p className="hint">说句话，画面边缘亮起绿光说明麦克风正常</p>}
+      {hasMic && wantMic.value && (
+        <p className={styles.hint}>说句话，画面边缘亮起绿光说明麦克风正常</p>
+      )}
     </section>
   );
 }
@@ -132,8 +135,8 @@ export function RoomLobby() {
   }
   if (room === null) {
     return (
-      <main className="lobby">
-        <div className={`empty ${card}`}>
+      <main className={styles.lobby}>
+        <div className={`${styles.empty} ${card}`}>
           <h1>这个会议室不存在</h1>
           <p className="meta">请检查链接是否完整，或者联系发起会议的人。</p>
           <ButtonLink href="/">返回首页</ButtonLink>
@@ -143,16 +146,16 @@ export function RoomLobby() {
   }
   const person = me.value;
   return (
-    <main className="lobby room">
-      <div className="join">
+    <main className={`${styles.lobby} ${styles.room}`}>
+      <div className={styles.join}>
         <Preview />
-        <div className="join-side">
-          <div className="heading">
+        <div className={styles.joinSide}>
+          <div className={styles.heading}>
             <h1>{room.title}</h1>
             <p className="meta">由 {room.ownerName} 发起</p>
           </div>
           {room.record && (
-            <p className="recording-note">
+            <p className={styles.recordingNote}>
               <span className="rec-dot" />
               这个会议室会录音，加入后你的声音会被录下并保存在服务器上
             </p>
@@ -160,7 +163,7 @@ export function RoomLobby() {
           {endedReason.value && <p role="alert">{endedReason.value}</p>}
           <form className={card} onSubmit={onJoin}>
             {person ? (
-              <p className="as">
+              <p className={styles.as}>
                 <Avatar name={person.name} />
                 将以 {person.name} 的身份加入
               </p>
@@ -202,7 +205,7 @@ function fileSize(bytes: number): string {
 
 function OwnerPanel({ room }: { room: RoomInfo }) {
   return (
-    <section aria-label="会议室设置" className={`owner ${card}`}>
+    <section aria-label="会议室设置" className={`${styles.owner} ${card}`}>
       <h2>会议室设置</h2>
       <Switch
         checked={room.record}
@@ -213,12 +216,12 @@ function OwnerPanel({ room }: { room: RoomInfo }) {
       {ownerError.value && <p role="alert">{ownerError.value}</p>}
       <h2>录音</h2>
       {roomRecordings.value.length === 0 ? (
-        <p className="hint">还没有录音。</p>
+        <p className={styles.hint}>还没有录音。</p>
       ) : (
-        <ul className="recordings">
+        <ul className={`recordings ${styles.recordings}`}>
           {roomRecordings.value.map((m) => (
             <li key={m.id}>
-              <div className="meeting-head">
+              <div className={styles.meetingHead}>
                 <span>{dateTime.format(new Date(m.start))}</span>
                 <Button onClick={() => removeRecording(room, m)} variant="danger-link">
                   删除
