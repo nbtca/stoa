@@ -944,16 +944,25 @@ try {
     await guestRow.getByRole("img", { name: "麦克风已关闭" }).waitFor();
     await moderator.keyboard.press("p");
 
-    moderator.once("dialog", (dialog) => void dialog.accept());
     await guestTile.hover();
     await guestTile.getByRole("button", { name: "移出" }).click();
+    await moderator.getByRole("dialog").getByRole("button", { name: "移出" }).click();
     await guest.getByText("主持人已将你移出会议").waitFor();
     process.stderr.write(
       "ok: the moderator muted a guest from the participant list and removed them\n",
     );
 
-    moderator.once("dialog", (dialog) => void dialog.accept());
-    await moderator.getByRole("button", { name: "结束会议" }).click();
+    // Cancelling the confirmation leaves the meeting running.
+    const end = moderator.locator(".bar").getByRole("button", { name: "结束会议" });
+    const confirmation = moderator.getByRole("dialog");
+    await end.click();
+    await confirmation.getByRole("button", { name: "取消" }).click();
+    await confirmation.waitFor({ state: "detached" });
+    if ((await moderator.locator(".meeting").count()) !== 1) {
+      throw new Error("cancelling the end of the meeting left it");
+    }
+    await end.click();
+    await confirmation.getByRole("button", { name: "结束会议" }).click();
     for (const page of others) {
       await page.getByText("主持人结束了会议").waitFor();
     }

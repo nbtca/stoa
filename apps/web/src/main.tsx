@@ -112,6 +112,65 @@ function showToast(text: string) {
   }, 2500);
 }
 
+/** A question shown in the confirmation dialog, with the action to run if accepted. */
+type Ask = { title: string; detail: string; action: string; run: () => void };
+const asking = signal<Ask | null>(null);
+
+function ask(question: Ask) {
+  asking.value = question;
+}
+
+function ConfirmDialog() {
+  const ref = useRef<HTMLDialogElement>(null);
+  const question = asking.value;
+  useEffect(() => {
+    const el = ref.current;
+    if (question && el && !el.open) {
+      el.showModal();
+    }
+  }, [question]);
+  if (!question) {
+    return null;
+  }
+  const close = () => {
+    ref.current?.close();
+  };
+  return (
+    <dialog
+      aria-labelledby="confirm-title"
+      className="confirm"
+      onClick={(event) => {
+        // A click on the backdrop lands on the dialog itself.
+        if (event.target === ref.current) {
+          close();
+        }
+      }}
+      onClose={() => {
+        asking.value = null;
+      }}
+      ref={ref}
+    >
+      <h2 id="confirm-title">{question.title}</h2>
+      <p>{question.detail}</p>
+      <div className="actions">
+        <button autoFocus className="secondary" onClick={close} type="button">
+          取消
+        </button>
+        <button
+          className="destructive"
+          onClick={() => {
+            close();
+            question.run();
+          }}
+          type="button"
+        >
+          {question.action}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
 function copyLink() {
   const url = location.origin + location.pathname;
   navigator.clipboard.writeText(url).then(
@@ -603,9 +662,12 @@ function Tile({
 }
 
 function askRemove(current: Session, peer: Peer) {
-  if (confirm(`将 ${peer.name} 移出会议？`)) {
-    current.remove(peer.id);
-  }
+  ask({
+    title: `将 ${peer.name} 移出会议？`,
+    detail: "对方会立即离开，之后仍可以用会议链接重新加入。",
+    action: "移出",
+    run: () => current.remove(peer.id),
+  });
 }
 
 function RemoteTile({
@@ -934,9 +996,15 @@ function toggleRecord(room: RoomInfo) {
 }
 
 function removeRecording(room: RoomInfo, meeting: RecordedMeeting) {
-  if (!confirm("删除这场会议的全部录音？删除后无法恢复。")) {
-    return;
-  }
+  ask({
+    title: "删除这场会议的全部录音？",
+    detail: "删除后无法恢复。",
+    action: "删除",
+    run: () => deleteRecordingNow(room, meeting),
+  });
+}
+
+function deleteRecordingNow(room: RoomInfo, meeting: RecordedMeeting) {
   ownerError.value = null;
   deleteRecording(room.name, meeting.id)
     .then(() => {
@@ -1673,11 +1741,14 @@ function Meeting({ current }: { current: Session }) {
             <button
               className="end"
               disabled={!joined}
-              onClick={() => {
-                if (confirm("结束会议后所有人都会离开，确定结束吗？")) {
-                  current.end();
-                }
-              }}
+              onClick={() =>
+                ask({
+                  title: "为所有人结束会议？",
+                  detail: "所有参会者都会立即离开。",
+                  action: "结束会议",
+                  run: () => current.end(),
+                })
+              }
               type="button"
             >
               结束会议
@@ -1698,7 +1769,12 @@ function Page() {
 }
 
 function App() {
-  return <Page />;
+  return (
+    <>
+      <Page />
+      <ConfirmDialog />
+    </>
+  );
 }
 
 const root = document.getElementById("app");
