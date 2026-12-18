@@ -3,6 +3,8 @@ import { togglePeople } from "../stores/panels.ts";
 import { Avatar } from "../ui/avatar.tsx";
 import { IconButton } from "../ui/button.tsx";
 import { Icon } from "../ui/icon.tsx";
+import panel from "./panel.module.css";
+import styles from "./people.module.css";
 import { askRemove } from "./remote-tile.tsx";
 
 export function People({ current }: { current: Session }) {
@@ -12,7 +14,7 @@ export function People({ current }: { current: Session }) {
   );
   const self = current.self.value;
   return (
-    <aside aria-label="参会者" className="people panel">
+    <aside aria-label="参会者" className={`${panel.panel} ${styles.people}`}>
       <header>
         <h2>参会者 · {peers.length + 1}</h2>
         <IconButton label="关闭参会者" onClick={togglePeople}>
@@ -22,8 +24,10 @@ export function People({ current }: { current: Session }) {
       <ul>
         <li>
           <Avatar label="我" name={self?.name ?? "我"} />
-          <span className="who">我{self?.moderator && <span className="badge">主持人</span>}</span>
-          <span className="state">
+          <span className={styles.who}>
+            我{self?.moderator && <span className="badge">主持人</span>}
+          </span>
+          <span className={styles.state}>
             {current.hand.value && (
               <span aria-label="举手" className="hand" role="img">
                 <Icon name="hand" />
@@ -39,12 +43,12 @@ export function People({ current }: { current: Session }) {
         {peers.map((peer) => (
           <li key={peer.id}>
             <Avatar name={peer.name} />
-            <span className="who">
+            <span className={styles.who}>
               {peer.name}
               {peer.moderator && <span className="badge">主持人</span>}
               {peer.verified && !peer.moderator && <span className="badge">已验证</span>}
             </span>
-            <span className="state">
+            <span className={styles.state}>
               {peer.hand && (
                 <span aria-label="举手" className="hand" role="img">
                   <Icon name="hand" />
@@ -62,7 +66,7 @@ export function People({ current }: { current: Session }) {
               )}
             </span>
             {moderating && (
-              <span className="actions">
+              <span className={styles.actions}>
                 <button disabled={peer.micOff} onClick={() => current.mute(peer.id)} type="button">
                   静音
                 </button>

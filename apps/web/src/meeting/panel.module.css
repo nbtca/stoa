@@ -1,0 +1,31 @@
+@layer features {
+  .panel {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 0;
+    margin: 0.75rem 0.75rem 0 0;
+    overflow: hidden;
+    border-radius: var(--radius-l);
+    background: var(--bg-2);
+    box-shadow: 0 0 0 0.5px var(--hairline);
+    animation: slide var(--duration-300) var(--ease-out);
+  }
+
+  .panel header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.875rem 0.875rem 0.625rem 1.125rem;
+  }
+
+  .panel h2 {
+    font-size: var(--text-body);
+    font-weight: 650;
+  }
+
+  @media (max-width: 720px) {
+    .panel {
+      margin: 0.5rem 0.75rem 0;
+    }
+  }
+}
