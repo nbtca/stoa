@@ -18,9 +18,9 @@ import {
   signOut,
 } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
-import { type Layer, watchLayer } from "./layers.ts";
-import { type ChatMessage, type Peer, Session, type ShareKind } from "./session.ts";
-import { useSpeaking, useTalkingWhileMuted } from "./speaking.ts";
+import { type Layer, watchLayer } from "./media/layers.ts";
+import { type ChatMessage, type Peer, Session, type ShareKind } from "./media/session.ts";
+import { useSpeaking, useTalkingWhileMuted } from "./media/speaking.ts";
 import "./styles/layers.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
