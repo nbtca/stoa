@@ -37,3 +37,6 @@ dist-ssr
 
 # Server state from local runs
 /data/
+
+# Vitest browser-mode failure screenshots
+.vitest/
