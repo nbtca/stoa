@@ -2,7 +2,9 @@
 // admits everyone, so its CPU and memory can be read from its own process. Otherwise it
 // joins -peers synthetic participants to one room: each publishes VP8 in two simulcast
 // encodings at the web client's bitrates plus Opus, and subscribes to everyone else at
-// -layer. It reports what the participants received.
+// -layer. It reports what the participants received. With -screen, load-0 also shares a
+// screen like the web client does, one encoding at 3 Mbit/s, and the report adds what each
+// viewer received of it.
 //
 // With -galene the participants speak Galene's protocol instead, to a group named load
 // that lets anyone present with the password load. Run Galene with -insecure.
@@ -24,6 +26,7 @@ import (
 	"os/signal"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -52,7 +55,11 @@ func run() error {
 	visible := flag.Int("visible", 0, "`number` of other participants' video each one receives, as on a grid page; 0 for all")
 	duration := flag.Duration("duration", 30*time.Second, "how long to measure after everyone receives everyone")
 	galene := flag.Bool("galene", false, "speak Galene's protocol instead of Stoa's")
+	screen := flag.Bool("screen", false, "let load-0 share a 3 Mbit/s screen that everyone else watches")
 	flag.Parse()
+	if *screen && (*galene || *peers < 2) {
+		return errors.New("-screen needs Stoa's protocol and at least 2 -peers")
+	}
 	if *serve {
 		return runServer(*httpAddr, *icePort)
 	}
@@ -66,14 +73,14 @@ func run() error {
 	}
 	url := "ws://" + *httpAddr + "/ws"
 	join := func(ctx context.Context, name string, c *counters) error {
-		return participant(ctx, url, name, want, *visible, c)
+		return participant(ctx, url, name, want, *visible, *screen && name == "load-0", c)
 	}
 	if *galene {
 		join = func(ctx context.Context, name string, c *counters) error {
 			return galeneParticipant(ctx, url, name, want, *visible, c)
 		}
 	}
-	return runPeers(join, *peers, want, *duration)
+	return runPeers(join, *peers, want, *screen, *duration)
 }
 
 func runServer(addr string, icePort int) error {
@@ -117,17 +124,23 @@ const (
 	maxPayload  = 1100
 )
 
+// screenBitrate is the web client's screen encoding.
+const screenBitrate = 3_000_000
+
 type counters struct {
 	videoBytes, videoPackets, audioBytes, audioPackets atomic.Int64
 	tracks                                             atomic.Int64
 	// videos counts the video tracks received, for -visible.
 	videos atomic.Int64
+	// screenBytes, screenPackets and screenLost count the shared screen's video, which
+	// only the viewers receive.
+	screenBytes, screenPackets, screenLost atomic.Int64
 	// perTrack holds the video bytes received from each publisher, for the histogram.
 	mu       sync.Mutex
 	perTrack map[string]*atomic.Int64
 }
 
-func runPeers(join func(context.Context, string, *counters) error, n, layer int, duration time.Duration) error {
+func runPeers(join func(context.Context, string, *counters) error, n, layer int, screen bool, duration time.Duration) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stats := make([]*counters, n)
@@ -149,14 +162,20 @@ func runPeers(join func(context.Context, string, *counters) error, n, layer int,
 		case <-time.After(200 * time.Millisecond):
 		}
 		ready = true
-		for _, s := range stats {
-			ready = ready && s.tracks.Load() >= want
+		for i, s := range stats {
+			need := want
+			if screen && i > 0 {
+				// The viewers also receive load-0's screen.
+				need++
+			}
+			ready = ready && s.tracks.Load() >= need
 		}
 	}
 	// Let layer switches and keyframes settle before measuring.
 	time.Sleep(3 * time.Second)
 	sent0, lost0 := sentPackets.Load(), lostPackets.Load()
 	start := snapshot(stats)
+	screenStart := screenSnapshot(stats)
 	trackStart := map[string]int64{}
 	stats[0].mu.Lock()
 	for id, v := range stats[0].perTrack {
@@ -198,6 +217,9 @@ func runPeers(join func(context.Context, string, *counters) error, n, layer int,
 	fmt.Printf("publishers wrote %.0f video packets/s; subscribers missed %.0f/s\n", float64(sent)/secs, float64(lost)/secs)
 	fmt.Printf("server egress: %.1f Mbit/s of RTP, about %.1f Mbit/s on the wire, %.0f packets/s\n",
 		bytes*8/1e6, (bytes+packets*38)*8/1e6, packets)
+	if screen {
+		reportScreen(stats, screenStart, secs)
+	}
 	return nil
 }
 
@@ -207,6 +229,35 @@ func snapshot(stats []*counters) [][4]int64 {
 		out[i] = [4]int64{s.videoBytes.Load(), s.videoPackets.Load(), s.audioBytes.Load(), s.audioPackets.Load()}
 	}
 	return out
+}
+
+// screenSnapshot returns each participant's screen bytes, packets, and lost packets.
+func screenSnapshot(stats []*counters) [][3]int64 {
+	out := make([][3]int64, len(stats))
+	for i, s := range stats {
+		out[i] = [3]int64{s.screenBytes.Load(), s.screenPackets.Load(), s.screenLost.Load()}
+	}
+	return out
+}
+
+// reportScreen prints what the viewers of load-0's screen received during secs seconds.
+func reportScreen(stats []*counters, start [][3]int64, secs float64) {
+	now := screenSnapshot(stats)
+	var rates []int
+	worstLoss := 0.0
+	for i := 1; i < len(stats); i++ {
+		bytes, packets, lost := now[i][0]-start[i][0], now[i][1]-start[i][1], now[i][2]-start[i][2]
+		rates = append(rates, int(float64(bytes)*8/secs/1000))
+		if total := packets + lost; total > 0 {
+			worstLoss = max(worstLoss, float64(lost)/float64(total)*100)
+		}
+	}
+	if len(rates) == 0 {
+		return
+	}
+	slices.Sort(rates)
+	fmt.Printf("screen sent at %d kbit/s; kbit/s per viewer: min %d, median %d, max %d; worst loss %.2f%%\n",
+		screenBitrate/1000, rates[0], rates[len(rates)/2], rates[len(rates)-1], worstLoss)
 }
 
 // publisherAPI writes the mid and rid header extensions, without which the SFU cannot
@@ -241,7 +292,7 @@ func udp4Only() webrtc.SettingEngine {
 
 // participant joins the room "load", publishes, and receives every track at layer until
 // ctx ends.
-func participant(ctx context.Context, url, name string, layer, visible int, c *counters) error {
+func participant(ctx context.Context, url, name string, layer, visible int, screen bool, c *counters) error {
 	ws, _, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
 		return fmt.Errorf("%s: dial: %w", name, err)
@@ -267,6 +318,13 @@ func participant(ctx context.Context, url, name string, layer, visible int, c *c
 		return err
 	}
 	defer func() { _ = p.pc.Close() }()
+	var sources map[string]string
+	if screen {
+		if err := p.addScreen(name); err != nil {
+			return err
+		}
+		sources = map[string]string{"screen": "screen"}
+	}
 	sub, err := subscriberAPI.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		return err
@@ -289,7 +347,7 @@ func participant(ctx context.Context, url, name string, layer, visible int, c *c
 	if err != nil {
 		return err
 	}
-	if err := send(sfu.Message{Type: "offer", Target: "pub", SDP: sdp}); err != nil {
+	if err := send(sfu.Message{Type: "offer", Target: "pub", SDP: sdp, Sources: sources}); err != nil {
 		return err
 	}
 	return p.run(ctx, name, errc)
@@ -303,6 +361,9 @@ type publication struct {
 	audio     *webrtc.TrackLocalStaticRTP
 	connected chan struct{}
 	rids      []string
+	// screen is a screen share with one encoding and no rid, as the web client sends it.
+	screen       *webrtc.TrackLocalStaticRTP
+	screenSender *webrtc.RTPSender
 }
 
 // publish adds the camera with its encodings in the order of rids, and the microphone.
@@ -357,6 +418,29 @@ func publish(name string, rids ...string) (p *publication, err error) {
 	return p, nil
 }
 
+// addScreen adds a screen share like the web client's: one VP8 encoding with no rid.
+// Call it before offer.
+func (p *publication) addScreen(name string) error {
+	t, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
+		"screen", name)
+	if err != nil {
+		return err
+	}
+	s, err := p.pc.AddTrack(t)
+	if err != nil {
+		return err
+	}
+	go func() {
+		for {
+			if _, _, err := s.ReadRTCP(); err != nil {
+				return
+			}
+		}
+	}()
+	p.screen, p.screenSender = t, s
+	return nil
+}
+
 // offer returns the publisher's offer with all its candidates.
 func (p *publication) offer() (string, error) {
 	offer, err := p.pc.CreateOffer(nil)
@@ -408,6 +492,19 @@ func (p *publication) run(ctx context.Context, name string, errc <-chan error) e
 		}
 		go sendVideo(ctx, p.video[r], bitrate, simulcastIDs{mid, rid, transceiverMid, r})
 	}
+	if p.screen != nil {
+		screenMidID, err := midExtension(p.screenSender)
+		if err != nil {
+			return err
+		}
+		screenMid := ""
+		for _, t := range p.pc.GetTransceivers() {
+			if t.Sender() == p.screenSender {
+				screenMid = t.Mid()
+			}
+		}
+		go sendVideo(ctx, p.screen, screenBitrate, simulcastIDs{midID: screenMidID, mid: screenMid})
+	}
 	select {
 	case err := <-errc:
 		return fmt.Errorf("%s: %w", name, err)
@@ -421,10 +518,12 @@ func (p *publication) run(ctx context.Context, name string, errc <-chan error) e
 func (c *counters) receive(remote *webrtc.TrackRemote, visible int, show func(hidden bool)) {
 	c.tracks.Add(1)
 	isVideo := remote.Kind() == webrtc.RTPCodecTypeVideo
+	isScreen := isVideo && strings.HasSuffix(remote.StreamID(), "-screen")
 	perTrack := &atomic.Int64{}
 	if isVideo {
 		// Like a grid page, the first visible videos to arrive are shown and the rest paused.
-		show(visible > 0 && c.videos.Add(1) > int64(visible))
+		// A shared screen is always shown.
+		show(!isScreen && visible > 0 && c.videos.Add(1) > int64(visible))
 		c.mu.Lock()
 		c.perTrack[remote.StreamID()] = perTrack
 		c.mu.Unlock()
@@ -443,14 +542,24 @@ func (c *counters) receive(remote *webrtc.TrackRemote, visible int, show func(hi
 				switch gap := int16(pkt.SequenceNumber - last - 1); {
 				case gap > 0:
 					lostPackets.Add(int64(gap))
+					if isScreen {
+						c.screenLost.Add(int64(gap))
+					}
 				case gap < -1:
 					// A late packet fills a gap counted earlier.
 					lostPackets.Add(-1)
+					if isScreen {
+						c.screenLost.Add(-1)
+					}
 				}
 			}
 			if !seen || int16(pkt.SequenceNumber-last) > 0 {
 				last, seen = pkt.SequenceNumber, true
 			}
+		}
+		if isScreen {
+			c.screenBytes.Add(int64(n))
+			c.screenPackets.Add(1)
 		}
 		if isVideo {
 			perTrack.Add(int64(n))
@@ -532,6 +641,16 @@ func extensionIDs(sender *webrtc.RTPSender) (mid, rid uint8, err error) {
 	return mid, rid, nil
 }
 
+// midExtension returns the ID of the mid header extension a sender negotiated.
+func midExtension(sender *webrtc.RTPSender) (uint8, error) {
+	for _, e := range sender.GetParameters().HeaderExtensions {
+		if e.URI == "urn:ietf:params:rtp-hdrext:sdes:mid" {
+			return uint8(e.ID), nil //nolint:gosec // IDs are 1 to 14.
+		}
+	}
+	return 0, errors.New("the publisher negotiated no mid header extension")
+}
+
 // sendVideo writes VP8 packets carrying bitrate bits per second at fps frames per second.
 // Their payload is filler behind a valid payload descriptor, which is all the SFU reads.
 func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, bitrate int, ids simulcastIDs) {
@@ -575,7 +694,9 @@ func sendVideo(ctx context.Context, track *webrtc.TrackLocalStaticRTP, bitrate i
 				pkt.Payload = payload[:4+n]
 				pkt.Extensions = nil
 				_ = pkt.SetExtension(ids.midID, []byte(ids.mid))
-				_ = pkt.SetExtension(ids.ridID, []byte(ids.rid))
+				if ids.ridID != 0 {
+					_ = pkt.SetExtension(ids.ridID, []byte(ids.rid))
+				}
 				if err := track.WriteRTP(pkt); err == nil {
 					sentPackets.Add(1)
 				}
