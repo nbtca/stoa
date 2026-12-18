@@ -551,6 +551,11 @@
     color: #000;
   }
 
+  .tile .pin:not([aria-pressed="true"]):hover,
+  .tile .moderate button:hover:not(:disabled) {
+    background: rgb(0 0 0 / 0.7);
+  }
+
   .tile .moderate {
     right: 0.5rem;
     display: flex;
@@ -614,6 +619,10 @@
     padding: 0;
     border-radius: var(--radius-full);
     background: none;
+  }
+
+  .pager button:hover:not(:disabled) {
+    background: var(--fill-2);
   }
 
   /* The meeting bar: room name, media controls, and panels. */
@@ -1010,6 +1019,10 @@
     background: var(--blue);
     color: #fff;
     font-size: var(--text-footnote);
+  }
+
+  .muted-talk button:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--blue) 88%, #fff);
   }
 
   /* Side panels */
