@@ -44,6 +44,7 @@ jobs:
           cache: true
       - run: vp check
       - run: vpx playwright install --with-deps chromium
+      - run: vp run web#test
       - name: Run browser test
         run: vp run e2e
         env:
