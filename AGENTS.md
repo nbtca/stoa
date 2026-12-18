@@ -23,6 +23,7 @@ golangci-lint run ./...
 go test -race ./...
 vp check
 vp run web#test
+vp run size
 vp run e2e
 ```
 

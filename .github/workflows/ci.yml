@@ -45,6 +45,7 @@ jobs:
       - run: vp check
       - run: vpx playwright install --with-deps chromium
       - run: vp run web#test
+      - run: vp run size
       - name: Run browser test
         run: vp run e2e
         env:

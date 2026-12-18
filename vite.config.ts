@@ -22,6 +22,11 @@ export default defineConfig({
           'go build -trimpath -ldflags="-s -X main.version=$(git describe --always --dirty)" -o bin/stoa ./cmd/stoa',
         cache: false,
       },
+      size: {
+        command: "vpx scripts/size.ts",
+        dependsOn: ["web#build"],
+        cache: false,
+      },
       e2e: {
         command: "vpx e2e/meeting.ts",
         dependsOn: ["build:server", "web#build"],
