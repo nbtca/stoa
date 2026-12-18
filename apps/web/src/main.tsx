@@ -17,6 +17,7 @@ import {
   signIn,
   signOut,
 } from "./api.ts";
+import { Icon, type IconName } from "./icons.tsx";
 import { type Layer, watchLayer } from "./layers.ts";
 import { type ChatMessage, type Peer, Session, type ShareKind } from "./session.ts";
 import { useSpeaking, useTalkingWhileMuted } from "./speaking.ts";
@@ -525,27 +526,29 @@ function Tile({
   verified?: boolean;
 }) {
   const video = !cameraOff && (stream?.getVideoTracks().length ?? 0) > 0;
-  const speaking = useSpeaking(screen || micOff ? null : stream, onTalk);
+  const ref = useRef<HTMLElement>(null);
+  const speaking = useSpeaking(screen || micOff ? null : stream, onTalk, ref);
   return (
     <figure
-      className={`tile${screen ? " screen" : ""}${speaking ? " speaking" : ""}${mirror ? " mirror" : ""}`}
+      ref={ref}
+      className={`tile${screen ? " screen" : ""}${speaking ? " speaking" : ""}${mirror ? " mirror" : ""}${hand ? " raised" : ""}`}
     >
       <Video hidden={!video && !screen} onLayer={onLayer} stream={stream} />
       {!muted && <Audio stream={stream} />}
       {!video && !screen && (
         <span aria-hidden="true" className="avatar">
-          {initial(label)}
+          <span>{initial(label)}</span>
         </span>
       )}
       <figcaption>
         {hand && (
           <span aria-label="举手" className="hand" role="img">
-            ✋
+            <Icon name="hand" />
           </span>
         )}
         {micOff && !screen && (
           <span aria-label="麦克风已关闭" className="mic-off" role="img" title="麦克风已关闭">
-            🔇
+            <Icon name="micOff" />
           </span>
         )}
         {label}
@@ -565,6 +568,7 @@ function Tile({
           title={isPinned ? "取消固定" : "固定到大画面"}
           type="button"
         >
+          <Icon name="pin" />
           {isPinned ? "取消固定" : "固定"}
         </button>
       )}
@@ -673,7 +677,7 @@ function Home() {
   const person = me.value;
   return (
     <main className="lobby">
-      <h1>Stoa</h1>
+      <h1 className="brand">Stoa</h1>
       <SignedIn />
       {person === null && <p>登录后可以创建会议室。参加别人的会议只需打开对方发来的链接。</p>}
       {person && (
@@ -756,24 +760,24 @@ function Preview() {
         stream={stream}
       />
       <div className="preview-controls">
-        <button
-          aria-pressed={hasMic && !wantMic.value}
-          className="secondary"
+        <Control
           disabled={!hasMic}
+          icon={wantMic.value && hasMic ? "mic" : "micOff"}
+          off={!wantMic.value || !hasMic}
           onClick={() => setWant("audio", !wantMic.value)}
-          type="button"
+          pressed={hasMic && !wantMic.value}
         >
           {wantMic.value && hasMic ? "关麦克风" : "开麦克风"}
-        </button>
-        <button
-          aria-pressed={hasCamera && !camera}
-          className="secondary"
+        </Control>
+        <Control
           disabled={!hasCamera}
+          icon={camera && hasCamera ? "camera" : "cameraOff"}
+          off={!camera || !hasCamera}
           onClick={() => setWant("video", !camera)}
-          type="button"
+          pressed={hasCamera && !camera}
         >
           {camera && hasCamera ? "关摄像头" : "开摄像头"}
-        </button>
+        </Control>
       </div>
       {hasMic && (
         <DeviceSelect
@@ -801,7 +805,7 @@ function Preview() {
       )}
       {stream === null && !previewNotice.value && <p role="status">正在打开摄像头和麦克风……</p>}
       {previewNotice.value && <p role="status">{previewNotice.value}</p>}
-      {hasMic && wantMic.value && <p className="hint">说句话，画面边框变绿说明麦克风正常</p>}
+      {hasMic && wantMic.value && <p className="hint">说句话，画面边缘亮起绿光说明麦克风正常</p>}
     </section>
   );
 }
@@ -1051,13 +1055,13 @@ function People({ current }: { current: Session }) {
           <span className="who">我{self?.moderator && <span className="badge">主持人</span>}</span>
           <span className="state">
             {current.hand.value && (
-              <span aria-label="举手" role="img">
-                ✋
+              <span aria-label="举手" className="hand" role="img">
+                <Icon name="hand" />
               </span>
             )}
             {!current.mic.value && (
               <span aria-label="麦克风已关闭" role="img">
-                🔇
+                <Icon name="micOff" />
               </span>
             )}
           </span>
@@ -1071,18 +1075,18 @@ function People({ current }: { current: Session }) {
             </span>
             <span className="state">
               {peer.hand && (
-                <span aria-label="举手" role="img">
-                  ✋
+                <span aria-label="举手" className="hand" role="img">
+                  <Icon name="hand" />
                 </span>
               )}
               {peer.micOff && (
                 <span aria-label="麦克风已关闭" role="img">
-                  🔇
+                  <Icon name="micOff" />
                 </span>
               )}
               {peer.cameraOff && (
                 <span aria-label="摄像头已关闭" role="img">
-                  📷
+                  <Icon name="cameraOff" />
                 </span>
               )}
             </span>
@@ -1146,6 +1150,45 @@ function StatsOverlay({ current }: { current: Session }) {
     );
   }
   return <pre className="stats">{lines.join("\n")}</pre>;
+}
+
+/**
+ * A round button with an icon and a short label. off shows it in the color of a device that
+ * is turned off; pressed, if given, makes it a toggle button.
+ */
+function Control({
+  badge,
+  children,
+  disabled = false,
+  icon,
+  off = false,
+  onClick,
+  pressed,
+  title,
+}: {
+  badge?: ComponentChildren;
+  children: ComponentChildren;
+  disabled?: boolean;
+  icon: IconName;
+  off?: boolean;
+  onClick: () => void;
+  pressed?: boolean;
+  title?: string | undefined;
+}) {
+  return (
+    <button
+      aria-pressed={pressed}
+      className={off ? "control off" : "control"}
+      disabled={disabled}
+      onClick={onClick}
+      title={title}
+      type="button"
+    >
+      <Icon name={icon} />
+      <span className="label">{children}</span>
+      {badge}
+    </button>
+  );
 }
 
 function Meeting({ current }: { current: Session }) {
@@ -1283,7 +1326,7 @@ function Meeting({ current }: { current: Session }) {
                 onClick={() => (gridPage.value = page - 1)}
                 type="button"
               >
-                ‹
+                <Icon name="chevronLeft" />
               </button>
               <span>
                 {page + 1} / {pages}
@@ -1294,7 +1337,7 @@ function Meeting({ current }: { current: Session }) {
                 onClick={() => (gridPage.value = page + 1)}
                 type="button"
               >
-                ›
+                <Icon name="chevronRight" />
               </button>
             </nav>
           )}
@@ -1313,142 +1356,155 @@ function Meeting({ current }: { current: Session }) {
       {chatOpen.value && <Chat current={current} />}
       {peopleOpen.value && <People current={current} />}
       {devicesOpen.value && <Devices current={current} />}
+      {toast.value && (
+        <p className="toast" role="status">
+          {toast.value}
+        </p>
+      )}
       <footer className="bar">
-        {current.recording.value && (
-          <span className="rec-badge" title="这场会议的音频正在录制">
-            <span className="rec-dot" />
-            录音中
-          </span>
-        )}
-        {current.error.value && <p role="alert">{current.error.value}</p>}
-        {current.state.value === "reconnecting" ? (
-          <p role="status">网络中断，正在重新连接……</p>
-        ) : (
-          current.notice.value && <p role="status">{current.notice.value}</p>
-        )}
-        {toast.value && <p role="status">{toast.value}</p>}
-        <button
-          aria-pressed={peopleOpen.value}
-          className="secondary"
-          onClick={togglePeople}
-          title="参会者（P）"
-          type="button"
-        >
-          {count} 人
-          {peers.some((peer) => peer.hand) && (
-            <span aria-label="有人举手" className="unread" role="img">
-              ✋
+        <div className="bar-status">
+          {current.recording.value && (
+            <span className="rec-badge" title="这场会议的音频正在录制">
+              <span className="rec-dot" />
+              录音中
             </span>
           )}
-        </button>
-        <button
-          aria-pressed={hasMic && !current.mic.value}
-          className="secondary"
-          disabled={!hasMic}
-          onClick={() => current.setMic(!current.mic.value)}
-          title="麦克风（M）"
-          type="button"
-        >
-          {current.mic.value ? "关麦克风" : "开麦克风"}
-        </button>
-        <button
-          aria-pressed={hasCamera && !current.camera.value}
-          className="secondary"
-          disabled={!hasCamera}
-          onClick={() => current.setCamera(!current.camera.value)}
-          title="摄像头（V）"
-          type="button"
-        >
-          {current.camera.value ? "关摄像头" : "开摄像头"}
-        </button>
-        <button
-          aria-pressed={hand}
-          className="secondary"
-          disabled={!joined}
-          onClick={() => current.setHand(!hand)}
-          title="举手（H）"
-          type="button"
-        >
-          {hand ? "放下手" : "举手"}
-        </button>
-        {"getDisplayMedia" in navigator.mediaDevices && !current.screen.value && (
-          <select
-            aria-label="共享内容"
-            disabled={!joined || current.sharer() !== undefined}
-            onChange={(event) => {
-              shareKind.value = event.currentTarget.value === "motion" ? "motion" : "text";
-            }}
-            title="文字和文档保持清晰，视频和动画保持流畅"
-            value={shareKind.value}
-          >
-            <option value="text">文字/文档</option>
-            <option value="motion">视频/动画</option>
-          </select>
-        )}
-        {"getDisplayMedia" in navigator.mediaDevices && (
-          <button
-            aria-pressed={current.screen.value !== null}
-            className="secondary"
-            disabled={!joined || (!current.screen.value && current.sharer() !== undefined)}
-            onClick={() => (current.screen.value ? current.stopScreen() : shareScreen(current))}
-            title={current.sharer() ? `${current.sharer()?.name} 正在共享屏幕` : undefined}
-            type="button"
-          >
-            {current.screen.value ? "停止共享" : "共享屏幕"}
-          </button>
-        )}
-        {self?.moderator && current.sharer() && (
-          <button className="secondary" onClick={() => current.stopShare()} type="button">
-            停止 {current.sharer()?.name} 的共享
-          </button>
-        )}
-        <button
-          aria-pressed={devicesOpen.value}
-          className="secondary"
-          onClick={() => {
-            devicesOpen.value = !devicesOpen.value;
-            if (devicesOpen.value) {
-              void loadDevices();
-            }
-          }}
-          type="button"
-        >
-          设备
-        </button>
-        <button
-          aria-pressed={chatOpen.value}
-          className="secondary"
-          onClick={toggleChat}
-          title="聊天（C）"
-          type="button"
-        >
-          聊天
-          {unread.value > 0 && (
-            <span aria-label={`${unread.value} 条未读`} className="unread">
-              {unread.value > 99 ? "99+" : unread.value}
-            </span>
+          {current.error.value && <p role="alert">{current.error.value}</p>}
+          {current.state.value === "reconnecting" ? (
+            <p role="status">网络中断，正在重新连接……</p>
+          ) : (
+            current.notice.value && <p role="status">{current.notice.value}</p>
           )}
-        </button>
-        <button className="secondary" onClick={copyLink} type="button">
-          复制链接
-        </button>
-        {self?.moderator && (
-          <button
-            className="leave"
+        </div>
+        <div className="bar-main">
+          <Control
+            disabled={!hasMic}
+            icon={current.mic.value ? "mic" : "micOff"}
+            off={!current.mic.value}
+            onClick={() => current.setMic(!current.mic.value)}
+            pressed={hasMic && !current.mic.value}
+            title="麦克风（M）"
+          >
+            {current.mic.value ? "关麦克风" : "开麦克风"}
+          </Control>
+          <Control
+            disabled={!hasCamera}
+            icon={current.camera.value ? "camera" : "cameraOff"}
+            off={!current.camera.value}
+            onClick={() => current.setCamera(!current.camera.value)}
+            pressed={hasCamera && !current.camera.value}
+            title="摄像头（V）"
+          >
+            {current.camera.value ? "关摄像头" : "开摄像头"}
+          </Control>
+          {"getDisplayMedia" in navigator.mediaDevices && (
+            <div className="share">
+              <Control
+                disabled={!joined || (!current.screen.value && current.sharer() !== undefined)}
+                icon={current.screen.value ? "screenStop" : "screen"}
+                onClick={() => (current.screen.value ? current.stopScreen() : shareScreen(current))}
+                pressed={current.screen.value !== null}
+                title={current.sharer() ? `${current.sharer()?.name} 正在共享屏幕` : undefined}
+              >
+                {current.screen.value ? "停止共享" : "共享屏幕"}
+              </Control>
+              {!current.screen.value && (
+                <select
+                  aria-label="共享内容"
+                  disabled={!joined || current.sharer() !== undefined}
+                  onChange={(event) => {
+                    shareKind.value = event.currentTarget.value === "motion" ? "motion" : "text";
+                  }}
+                  title="文字和文档保持清晰，视频和动画保持流畅"
+                  value={shareKind.value}
+                >
+                  <option value="text">文字/文档</option>
+                  <option value="motion">视频/动画</option>
+                </select>
+              )}
+            </div>
+          )}
+          <Control
             disabled={!joined}
+            icon="hand"
+            onClick={() => current.setHand(!hand)}
+            pressed={hand}
+            title="举手（H）"
+          >
+            {hand ? "放下手" : "举手"}
+          </Control>
+          {self?.moderator && current.sharer() && (
+            <Control icon="screenStop" onClick={() => current.stopShare()}>
+              停止 {current.sharer()?.name} 的共享
+            </Control>
+          )}
+          <button className="leave" onClick={leave} type="button">
+            <Icon name="leave" />
+            <span className="label">离开</span>
+          </button>
+        </div>
+        <div className="bar-side">
+          <Control
+            badge={
+              peers.some((peer) => peer.hand) && (
+                <span aria-label="有人举手" className="unread" role="img">
+                  <Icon name="hand" />
+                </span>
+              )
+            }
+            icon="people"
+            onClick={togglePeople}
+            pressed={peopleOpen.value}
+            title="参会者（P）"
+          >
+            {count} 人
+          </Control>
+          <Control
+            badge={
+              unread.value > 0 && (
+                <span aria-label={`${unread.value} 条未读`} className="unread">
+                  {unread.value > 99 ? "99+" : unread.value}
+                </span>
+              )
+            }
+            icon="chat"
+            onClick={toggleChat}
+            pressed={chatOpen.value}
+            title="聊天（C）"
+          >
+            聊天
+          </Control>
+          <Control
+            icon="settings"
             onClick={() => {
-              if (confirm("结束会议后所有人都会离开，确定结束吗？")) {
-                current.end();
+              devicesOpen.value = !devicesOpen.value;
+              if (devicesOpen.value) {
+                void loadDevices();
               }
             }}
-            type="button"
+            pressed={devicesOpen.value}
           >
-            结束会议
-          </button>
-        )}
-        <button className="leave" onClick={leave} type="button">
-          离开
-        </button>
+            设备
+          </Control>
+          <Control icon="link" onClick={copyLink}>
+            复制链接
+          </Control>
+          {self?.moderator && (
+            <button
+              className="leave end"
+              disabled={!joined}
+              onClick={() => {
+                if (confirm("结束会议后所有人都会离开，确定结束吗？")) {
+                  current.end();
+                }
+              }}
+              type="button"
+            >
+              <Icon name="end" />
+              <span className="label">结束会议</span>
+            </button>
+          )}
+        </div>
       </footer>
     </main>
   );

@@ -1,9 +1,12 @@
+import type { RefObject } from "preact";
 import { useEffect, useState } from "preact/hooks";
 
 // One AudioContext and one timer serve every tile, so the cost stays flat as people join.
 let context: AudioContext | null = null;
 type Watch = {
   analyser: AnalyserNode;
+  el: HTMLElement | null;
+  level: number;
   set: (on: boolean) => void;
   talk: ((ms: number) => void) | undefined;
   quietSince: number;
@@ -34,7 +37,14 @@ function tick() {
     for (const x of samples) {
       sum += x * x;
     }
-    if (Math.sqrt(sum / samples.length) > threshold) {
+    const rms = Math.sqrt(sum / samples.length);
+    // Steps of a tenth, so a steady voice does not restyle the tile on every check.
+    const level = rms > threshold ? Math.min(Math.round(rms * 40) / 10, 1) : 0;
+    if (level !== entry.level) {
+      entry.level = level;
+      entry.el?.style.setProperty("--level", String(level));
+    }
+    if (rms > threshold) {
       entry.quietSince = now;
       entry.heard.push([now, Math.min(now - entry.last, maxTickMs)]);
       entry.set(true);
@@ -57,9 +67,13 @@ function tick() {
  * Whether stream's audio is loud enough to be someone talking. onTalk, if given, is called
  * on each check with the milliseconds of sound in the last 1.5 s. Unlike how long a tile
  * stays lit, it does not count the gaps, so a beep or a cough each second stays far below
- * someone talking.
+ * someone talking. If el is given, its --level CSS property follows the loudness, from 0 to 1.
  */
-export function useSpeaking(stream: MediaStream | null, onTalk?: (ms: number) => void): boolean {
+export function useSpeaking(
+  stream: MediaStream | null,
+  onTalk?: (ms: number) => void,
+  el?: RefObject<HTMLElement | null>,
+): boolean {
   const [speaking, setSpeaking] = useState(false);
   const track = stream?.getAudioTracks()[0];
   useEffect(() => {
@@ -74,8 +88,11 @@ export function useSpeaking(stream: MediaStream | null, onTalk?: (ms: number) =>
     const source = context.createMediaStreamSource(new MediaStream([track]));
     source.connect(analyser);
     const key = stream;
+    const node = el?.current ?? null;
     watched.set(key, {
       analyser,
+      el: node,
+      level: 0,
       set: setSpeaking,
       talk: onTalk,
       quietSince: 0,
@@ -86,13 +103,14 @@ export function useSpeaking(stream: MediaStream | null, onTalk?: (ms: number) =>
     return () => {
       source.disconnect();
       watched.delete(key);
+      node?.style.removeProperty("--level");
       onTalk?.(0);
       if (watched.size === 0) {
         clearInterval(timer);
         timer = undefined;
       }
     };
-  }, [stream, track, onTalk]);
+  }, [stream, track, onTalk, el]);
   return speaking;
 }
 
