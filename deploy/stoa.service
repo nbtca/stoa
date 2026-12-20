@@ -1,0 +1,32 @@
+[Unit]
+Description=Stoa video meeting server
+Documentation=https://github.com/m1ngsama/stoa
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=stoa
+Group=stoa
+StateDirectory=stoa/data
+StateDirectoryMode=0700
+EnvironmentFile=/etc/stoa/stoa.env
+ExecStart=/usr/local/bin/stoa -http ${STOA_HTTP} -ice-port ${STOA_ICE_PORT} -public-ip ${STOA_PUBLIC_IP} -origin ${STOA_ORIGIN} -static /usr/local/share/stoa/web -data /var/lib/stoa/data
+Restart=on-failure
+RestartSec=5
+MemoryHigh=250M
+MemoryMax=300M
+CPUWeight=50
+TasksMax=4096
+LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

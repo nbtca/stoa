@@ -25,6 +25,39 @@ Browsers allow camera access only on `https://` pages and on `localhost`. In pro
 
 Stoa keeps created rooms in `rooms.json`, the key that signs session cookies in `session.key`, and recordings under `recordings/<room>/<meeting>/`, all in the `-data` directory. Back up that directory; losing `session.key` signs everyone out. Recordings stay until the room's creator deletes them, and an hour of one person speaking takes at most about 30 MB.
 
+## Deploy
+
+Each push to `main` publishes the image `ghcr.io/m1ngsama/stoa:edge`. A `v*` tag publishes `latest` and the version tags, and attaches Linux archives for amd64 and arm64 to the GitHub release. Each archive holds the binary, the web client, and a systemd unit.
+
+Either way, put Stoa behind a TLS reverse proxy that forwards HTTP and WebSocket to it, and open port 7881 for UDP and TCP.
+
+### Docker
+
+```sh
+docker run -d --name stoa --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -p 7881:7881/tcp -p 7881:7881/udp \
+  -v stoa-data:/data \
+  ghcr.io/m1ngsama/stoa:latest \
+  -public-ip 203.0.113.10 -origin https://meet.example.com
+```
+
+[`deploy/compose.yaml`](deploy/compose.yaml) does the same with Docker Compose; set `STOA_PUBLIC_IP` and `STOA_ORIGIN` before `docker compose up -d`. The image listens on `0.0.0.0:8080`, serves the web client from `/web`, and keeps its data in the `/data` volume. Flags after the image name are passed to the server.
+
+### systemd
+
+```sh
+version=v1.2.3   # the release to install
+tar -xzf "stoa-$version-linux-amd64.tar.gz" && cd "stoa-$version-linux-amd64"
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin stoa
+sudo install -m 755 stoa /usr/local/bin/stoa
+sudo mkdir -p /usr/local/share/stoa && sudo cp -r web /usr/local/share/stoa/
+sudo install -D -m 644 stoa.env.example /etc/stoa/stoa.env   # then edit it
+sudo install -m 644 stoa.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now stoa
+```
+
+The unit keeps data in `/var/lib/stoa/data` and limits the server to 300 MB of memory.
+
 ## Server flags
 
 | Flag         | Default                   | Meaning                                                                         |

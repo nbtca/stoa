@@ -1,0 +1,19 @@
+# Put Stoa behind a TLS reverse proxy that forwards to port 8080, and open
+# port 7881 for media over both UDP and TCP.
+services:
+  stoa:
+    image: ghcr.io/m1ngsama/stoa:latest
+    restart: unless-stopped
+    command:
+      - -public-ip=${STOA_PUBLIC_IP:?set the server's public address}
+      - -origin=${STOA_ORIGIN:?set the public origin, such as https://meet.example.com}
+    ports:
+      - 127.0.0.1:8080:8080
+      - 7881:7881/tcp
+      - 7881:7881/udp
+    volumes:
+      - data:/data
+    mem_limit: 300m
+
+volumes:
+  data:
