@@ -24,6 +24,7 @@ Stoa is in **early development**. Hosts currently sign in with [m1ngsama ID](htt
 ![A local Stoa meeting with four simulated participants, their cameras off and the chat panel open](.github/assets/meeting.webp)
 
 - Share one screen at a time. Choose text mode for code and documents or motion mode for video.
+- On a congested downlink, Stoa uses the viewer’s bandwidth feedback to lower camera quality. Screen shares, pinned cameras and speakers take priority.
 - Pin a participant, raise your hand or ask a question in chat. Room owners can mute or remove participants, stop screen sharing and end the meeting.
 - Enable audio recording for a room. Participants see a notice before joining and a badge during the call. Stoa saves a separate Ogg Opus file for each microphone and shared audio track. Video and screen images are never recorded.
 
@@ -88,7 +89,7 @@ go run ./cmd/stoa -data "$(mktemp -d)" -origin http://localhost:5173 -issuer htt
 
 ## Contributing
 
-Read the [design discussion](https://github.com/nbtca/stoa/issues/8) or pick an open task. Current work includes [adapting video to each viewer’s bandwidth](https://github.com/nbtca/stoa/issues/14), [measuring server capacity](https://github.com/nbtca/stoa/issues/17) and [improving the web client](https://github.com/nbtca/stoa/issues/18).
+Read the [design discussion](https://github.com/nbtca/stoa/issues/8) or pick an open task. Current work includes [measuring server capacity](https://github.com/nbtca/stoa/issues/17) and [improving the web client](https://github.com/nbtca/stoa/issues/18).
 
 For a bug report, include reproduction steps, expected behavior, browser and server versions. Omit room links, credentials and recordings. [Report vulnerabilities privately](SECURITY.md). For a pull request, include the results of the [project checks](AGENTS.md#checks).
 

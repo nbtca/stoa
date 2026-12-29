@@ -4,7 +4,7 @@ import { type ReadonlySignal, signal } from "@preact/signals";
 export const tilesPerPage = 9;
 // Someone on another page with this much sound in the last 1.5 s moves onto the page being
 // viewed. Coughs, typing, and other short sounds reorder nothing.
-const promoteMs = 1000;
+export const promoteMs = 1000;
 
 const page = signal(0);
 const order = signal<ReadonlyArray<string>>([]);

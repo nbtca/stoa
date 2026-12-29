@@ -1,8 +1,8 @@
-import { useCallback } from "preact/hooks";
+import { useCallback, useEffect, useState } from "preact/hooks";
 import type { Layer } from "../media/layers.ts";
 import type { Peer, Session } from "../media/session.ts";
 import { ask } from "../stores/confirm.ts";
-import { setTalked } from "../stores/grid.ts";
+import { promoteMs, setTalked } from "../stores/grid.ts";
 import { Tile } from "../views/tile.tsx";
 
 export function askRemove(current: Session, peer: Peer) {
@@ -25,8 +25,21 @@ export function RemoteTile({
   peer: Peer;
   pinned: boolean;
 }) {
-  const onLayer = useCallback((layer: Layer) => current.setLayer(peer, layer), [current, peer]);
-  const onTalk = useCallback((ms: number) => setTalked(peer.id, ms), [peer.id]);
+  const [layer, setLayer] = useState<Layer>();
+  const [speaker, setSpeaker] = useState(false);
+  const onTalk = useCallback(
+    (ms: number) => {
+      setTalked(peer.id, ms);
+      setSpeaker(ms >= promoteMs);
+    },
+    [peer.id],
+  );
+  const priority = layer === -1 ? undefined : isPinned ? "pinned" : speaker ? "speaker" : undefined;
+  useEffect(() => {
+    if (layer !== undefined) {
+      current.setLayer(peer.id, { layer, priority });
+    }
+  }, [current, peer.id, layer, priority]);
   const moderating = current.self.value?.moderator === true;
   return (
     <Tile
@@ -36,7 +49,7 @@ export function RemoteTile({
       micOff={peer.micOff}
       moderator={peer.moderator}
       muted={false}
-      onLayer={onLayer}
+      onLayer={setLayer}
       onPin={onPin}
       onTalk={onTalk}
       pinned={isPinned}
