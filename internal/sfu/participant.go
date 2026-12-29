@@ -94,6 +94,7 @@ func serveParticipant(readCtx context.Context, srv *Server, ws *websocket.Conn, 
 		admit:     admit,
 		resume:    rand.Text(),
 	}
+	p.stats.rembKbps.Store(-1)
 	go p.q.run()
 	go p.writeLoop(ctx)
 	go func() {
@@ -489,7 +490,7 @@ func (p *participant) subscribe(t *track) {
 	}
 	p.subs[t] = subscription{down: d, sender: sender}
 	t.addDown(d)
-	go t.readFeedback(d, sender)
+	go t.readFeedback(d, sender, p.q)
 	p.offer()
 }
 

@@ -219,6 +219,8 @@ func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrt
 		if err := webrtc.ConfigureTWCCSender(m, ir); err != nil {
 			return nil, fmt.Errorf("configure TWCC: %w", err)
 		}
+	} else {
+		m.RegisterFeedback(webrtc.RTCPFeedback{Type: webrtc.TypeRTCPFBGoogREMB}, webrtc.RTPCodecTypeVideo)
 	}
 
 	se := webrtc.SettingEngine{}

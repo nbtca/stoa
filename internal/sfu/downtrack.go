@@ -18,11 +18,13 @@ type downTrack struct {
 	id, streamID string
 	codec        webrtc.RTPCodecCapability
 
-	mu     sync.Mutex
-	ssrc   uint32
-	pt     uint8
-	stream webrtc.TrackLocalWriter
-	rw     rewriter
+	mu         sync.Mutex
+	ssrc       uint32
+	pt         uint8
+	lastReport uint32
+	haveReport bool
+	stream     webrtc.TrackLocalWriter
+	rw         rewriter
 	// want is the layer the subscriber asked for; rw.target is the one being sent or
 	// switched to, which differs while want has no packets.
 	want int
@@ -73,6 +75,7 @@ func (d *downTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameter
 		if c.MimeType == d.codec.MimeType {
 			d.mu.Lock()
 			d.ssrc = uint32(ctx.SSRC())
+			d.haveReport = false
 			d.pt = uint8(c.PayloadType)
 			d.stream = ctx.WriteStream()
 			d.mu.Unlock()

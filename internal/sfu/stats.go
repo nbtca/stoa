@@ -10,13 +10,18 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// traffic counts one participant's media. Forwarding goroutines add to it, so its
-// fields are atomic.
+// traffic counts one participant's media. Forwarding goroutines use the
+// atomic counters, and the subscriber's queue aggregates receiver reports.
 type traffic struct {
 	receivedPackets, receivedBytes atomic.Int64
 	sentPackets, sentBytes         atomic.Int64
 	// resent counts packets sent again after the subscriber reported them lost.
 	resent atomic.Int64
+	// Video receiver reports cover different numbers of packets per stream.
+	reportedPackets, lost256 uint64
+	rttSum                   time.Duration
+	rttCount                 int64
+	rembKbps                 atomic.Int64
 }
 
 // logSession writes one line when a participant leaves, enough to tell how their
@@ -44,6 +49,9 @@ func (p *participant) logSession() {
 		"in_kbps", kbps(p.stats.receivedBytes.Load()),
 		"out_kbps", kbps(p.stats.sentBytes.Load()),
 		"resent_pct", float64(int(resentPct*10))/10,
+		"video_rr_rtt_ms", p.stats.videoRTTMillis(),
+		"video_rr_loss_pct", p.stats.videoLossPercent(),
+		"remb_kbps", p.stats.rembKbps.Load(),
 	)
 }
 
