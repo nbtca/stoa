@@ -44,10 +44,34 @@ After the generator exits, stop the test server with `kill "$server"`. For a com
 - Use the server's interface TX rate for egress. The generator counts received RTP bytes, which exclude transport overhead and packets that never arrived.
 - CPU is a percentage of one core over the sample. RSS is the process's resident memory at the end. Interface and UDP counters include other traffic in the same network namespace.
 - Check UDP buffer errors on both hosts. A receiver can run out of buffer space even when the server has CPU to spare. In the server's `UDP send queue full` log, `total` counts drops before packets reached the kernel and `audio` counts the Opus packets among them. Both include warmup.
-- Check the requested layer against the per-publisher rates at `load-0`. Audio and video gaps only appear when another packet arrives. A late packet within the 64-packet replay window can fill a gap from the warmup and reduce the count.
-- The stall count includes each visible video track once if it receives no packets in a full one-second sample. With `-visible 8` and at least nine participants, expect eight visible cameras per viewer, plus any shared screen.
+- Check the minimum and maximum received camera rates across all viewers for each requested layer. A paused group carrying traffic or a high group receiving only low rates can invalidate the comparison. Rates are in whole kbit/s. The separate per-publisher list covers only `load-0` and includes any shared screen. A failed layer request makes the run exit with an error.
+- Audio and video gaps only appear when another packet arrives. A late packet within the 64-packet replay window can fill a gap from the warmup and reduce the count.
+- Compare the audio write rate per publisher with the target of 50 packets/s. Under load, the generator can miss send intervals without creating a gap in the RTP sequence. Check write errors and expect about 50 received packets/s per remote microphone.
+- Audio delivery delay runs from the publisher's RTP write through the SFU to the receiving generator. The generator timestamps its synthetic audio with a monotonic clock shared by all participants in that process. Use one process per room. Percentiles cover received packets only, rounded up to milliseconds, with a separate bucket above one second. They exclude capture, decoding and playback.
+- The stall counts include each microphone or visible video track once if it receives no packets in a full one-second sample. With `-visible 8` and at least nine participants, expect eight visible cameras per viewer, plus any shared screen.
 
-For a paged grid use `-layer low -visible 8`. Add `-screen` on Stoa to send one shared screen to all other participants. These runs publish both camera layers and continuous synthetic audio.
+## Match the meeting layout
+
+The first grid page includes the viewer. With ten or more participants, use `-layer low -visible 8` for a 1280 × 720 viewport or `-layer high -visible 8` for 1920 × 1080. The web client requests the high layer above 480 CSS pixels per tile.
+
+For a pinned camera, use `-layer pinned -visible 5` at 1280 × 720 or `-layer pinned -visible 7` at 1920 × 1080. Each viewer pins the first remote camera it receives. The other visible cameras use the low layer. Viewers can pin different people. A speaker moving onto the first grid page does not pin their camera.
+
+These examples assume a desktop browser at the default zoom with the chat and people panels closed. The generator always publishes both camera layers and continuous synthetic audio. Browsers can stop unused encodings or send less audio during silence. Add `-screen` on Stoa to send one shared screen to all other participants.
+
+## Measure concurrent rooms
+
+Run one generator process per room against the same server. Each process joins `load` by default. With Galene, configure a group for each room with the same permissions and password as `load`.
+
+```sh
+bin/stoa-load -http "$SERVER_IP:18180" -room one -peers 10 -visible 8 -duration 30s &
+one=$!
+bin/stoa-load -http "$SERVER_IP:18180" -room two -peers 10 -visible 8 -duration 30s &
+two=$!
+wait "$one"
+wait "$two"
+```
+
+Sample the server once while all rooms are measuring. Check each generator's output separately. Processes that share a network namespace report the same interface and UDP counters. Count those counters only once.
 
 ## Check subscriber feedback
 

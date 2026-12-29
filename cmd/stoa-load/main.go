@@ -1,12 +1,12 @@
 // Command stoa-load measures what the SFU costs. With -serve it runs a bare SFU that
 // admits everyone, so its CPU and memory can be read from its own process. Otherwise it
-// joins -peers synthetic participants to one room: each publishes VP8 in two simulcast
+// joins -peers synthetic participants to -room: each publishes VP8 in two simulcast
 // encodings at the web client's bitrates plus Opus, and subscribes to everyone else at
 // -layer. It reports what the participants received. With -screen, load-0 also shares a
 // screen like the web client does, one encoding at 3 Mbit/s, and the report adds what each
 // viewer received of it.
 //
-// With -galene the participants speak Galene's protocol instead, to a group named load
+// With -galene the participants speak Galene's protocol instead, to the group named by -room
 // that lets anyone present with the password load. Run Galene with -insecure.
 //
 // Run both sides on Linux. On macOS loopback, more than about ten participants at the
@@ -50,12 +50,18 @@ func main() {
 	}
 }
 
+type meeting struct {
+	room, layer string
+	visible     int
+}
+
 func run() error {
 	serve := flag.Bool("serve", false, "run a bare SFU instead of participants")
 	httpAddr := flag.String("http", "127.0.0.1:18180", "signalling `address` to serve on, or to connect to")
 	icePort := flag.Int("ice-port", 17981, "media `port` of the SFU, with -serve")
 	peers := flag.Int("peers", 10, "`number` of participants")
-	layer := flag.String("layer", "low", "simulcast layer every participant receives: low or high")
+	room := flag.String("room", "load", "room or Galene group to join")
+	layer := flag.String("layer", "low", "camera layers to receive: low, high or pinned (first visible camera high, others low)")
 	visible := flag.Int("visible", 0, "`number` of other participants' video each one receives, as on a grid page; 0 for all")
 	duration := flag.Duration("duration", 30*time.Second, "how long to measure after everyone receives everyone")
 	galene := flag.Bool("galene", false, "speak Galene's protocol instead of Stoa's")
@@ -67,24 +73,23 @@ func run() error {
 	if *serve {
 		return runServer(*httpAddr, *icePort)
 	}
-	want := 0
-	switch *layer {
-	case "low":
-	case "high":
-		want = 1
-	default:
-		return fmt.Errorf("-layer is %q, want low or high", *layer)
+	if *peers < 1 || *duration <= 0 || *visible < 0 || *room == "" {
+		return errors.New("use positive -peers and -duration, nonnegative -visible and a nonempty -room")
 	}
+	if *layer != "low" && *layer != "high" && *layer != "pinned" {
+		return fmt.Errorf("-layer is %q, want low, high or pinned", *layer)
+	}
+	view := meeting{room: *room, layer: *layer, visible: *visible}
 	url := "ws://" + *httpAddr + "/ws"
 	join := func(ctx context.Context, name string, c *counters) error {
-		return participant(ctx, url, name, want, *visible, *screen && name == "load-0", c)
+		return participant(ctx, url, name, view, *screen && name == "load-0", c)
 	}
 	if *galene {
 		join = func(ctx context.Context, name string, c *counters) error {
-			return galeneParticipant(ctx, url, name, want, *visible, c)
+			return galeneParticipant(ctx, url, name, view, c)
 		}
 	}
-	return runPeers(join, *peers, want, *screen, *duration)
+	return runPeers(join, *peers, *layer, *screen, *duration)
 }
 
 func runServer(addr string, icePort int) error {
@@ -138,14 +143,26 @@ type counters struct {
 	// only the viewers receive.
 	screenBytes, screenPackets, screenLost atomic.Int64
 
-	mu       sync.Mutex
-	cameras  int
-	perTrack map[string]*videoTrack
+	mu            sync.Mutex
+	cameras       int
+	perTrack      map[string]*videoTrack
+	microphones   map[string]*atomic.Int64
+	requestFailed atomic.Bool
 }
 
 type videoTrack struct {
-	bytes  atomic.Int64
-	hidden bool
+	bytes                 atomic.Int64
+	hidden, first, screen bool
+}
+
+func (v *videoTrack) layer(mode string) int {
+	if v.hidden {
+		return -1
+	}
+	if !v.screen && (mode == "high" || (mode == "pinned" && v.first)) {
+		return 1
+	}
+	return 0
 }
 
 // Galene can replace a camera track when its low encoding arrives. Keep
@@ -159,23 +176,27 @@ func (c *counters) video(id string, screen bool, visible int) *videoTrack {
 	if !screen {
 		c.cameras++
 	}
-	v := &videoTrack{hidden: !screen && visible > 0 && c.cameras > visible}
+	v := &videoTrack{
+		screen: screen,
+		hidden: !screen && visible > 0 && c.cameras > visible,
+		first:  !screen && c.cameras == 1,
+	}
 	c.perTrack[id] = v
 	c.tracks.Add(1)
 	return v
 }
 
-// Sequence gaps reveal loss only when another packet arrives. Sample the byte
-// counters once a second to catch visible tracks that stop sending altogether.
-type videoWatch map[*videoTrack]int64
+// Sequence gaps reveal loss only when another packet arrives. Sample each
+// counter once a second to catch tracks that stop sending altogether.
+type trackWatch map[*atomic.Int64]int64
 
-func watchVideos(stats []*counters) videoWatch {
-	watch := make(videoWatch)
+func watchVideos(stats []*counters) trackWatch {
+	watch := make(trackWatch)
 	for _, s := range stats {
 		s.mu.Lock()
 		for _, v := range s.perTrack {
 			if !v.hidden {
-				watch[v] = v.bytes.Load()
+				watch[&v.bytes] = v.bytes.Load()
 			}
 		}
 		s.mu.Unlock()
@@ -183,10 +204,10 @@ func watchVideos(stats []*counters) videoWatch {
 	return watch
 }
 
-func (w videoWatch) sample() int {
+func (w trackWatch) sample() int {
 	before := len(w)
 	for v, last := range w {
-		if now := v.bytes.Load(); now == last {
+		if now := v.Load(); now == last {
 			delete(w, v)
 		} else {
 			w[v] = now
@@ -195,7 +216,7 @@ func (w videoWatch) sample() int {
 	return before - len(w)
 }
 
-func runPeers(join func(context.Context, string, *counters) error, n, layer int, screen bool, duration time.Duration) error {
+func runPeers(join func(context.Context, string, *counters) error, n int, layer string, screen bool, duration time.Duration) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stats := make([]*counters, n)
@@ -231,15 +252,21 @@ func runPeers(join func(context.Context, string, *counters) error, n, layer int,
 	sent0, video0, audio0 := sentPackets.Load(), videoLost.Load(), audioLost.Load()
 	start := snapshot(stats)
 	screenStart := screenSnapshot(stats)
-	trackStart := map[string]int64{}
-	stats[0].mu.Lock()
-	for id, v := range stats[0].perTrack {
-		trackStart[id] = v.bytes.Load()
+	trackStart := make(map[*videoTrack]int64)
+	for _, s := range stats {
+		s.mu.Lock()
+		for _, v := range s.perTrack {
+			trackStart[v] = v.bytes.Load()
+		}
+		s.mu.Unlock()
 	}
-	stats[0].mu.Unlock()
 	watch := watchVideos(stats)
 	visible := len(watch)
 	stalled := 0
+	mics := watchAudio(stats)
+	micCount, silent := len(mics), 0
+	written0, errors0 := audioSent.Load(), audioWriteErrors.Load()
+	audioDelay.take()
 	began := time.Now()
 	fmt.Fprintf(os.Stderr, "all %d participants receive everyone; measuring for %s\n", n, duration)
 	for left := duration; left > 0; left -= time.Second {
@@ -249,45 +276,72 @@ func runPeers(join func(context.Context, string, *counters) error, n, layer int,
 		case <-time.After(min(left, time.Second)):
 			if left >= time.Second {
 				stalled += watch.sample()
+				silent += mics.sample()
 			}
 		}
 	}
+	delays := audioDelay.take()
+	written, failed := audioSent.Load()-written0, audioWriteErrors.Load()-errors0
 	end := snapshot(stats)
 	sent := sentPackets.Load() - sent0
 	video, audio := videoLost.Load()-video0, audioLost.Load()-audio0
 	secs := time.Since(began).Seconds()
 	var rates []int
 	stats[0].mu.Lock()
-	for id, v := range stats[0].perTrack {
-		rates = append(rates, int(float64(v.bytes.Load()-trackStart[id])*8/secs/1000))
+	for _, v := range stats[0].perTrack {
+		rates = append(rates, int(float64(v.bytes.Load()-trackStart[v])*8/secs/1000))
 	}
 	stats[0].mu.Unlock()
 	slices.Sort(rates)
 	fmt.Printf("video kbit/s that load-0 receives from each publisher: %v\n", rates)
 
+	for i, group := range cameraRates(trackStart, layer, secs) {
+		if len(group) != 0 {
+			fmt.Printf("camera kbit/s requested %s: %d tracks, min %d, max %d\n",
+				[]string{"paused", "low", "high"}[i], len(group), slices.Min(group), slices.Max(group))
+		}
+	}
+
 	var total [4]int64
 	for i := range n {
+		if stats[i].requestFailed.Load() {
+			return fmt.Errorf("load-%d could not request its camera layers", i)
+		}
 		for k := range total {
 			total[k] += end[i][k] - start[i][k]
 		}
 	}
 	perPeer := func(v int64) float64 { return float64(v) / secs / float64(n) }
-	fmt.Printf("peers %d, layer %s, %.0f s\n", n, []string{"low", "high"}[layer], secs)
+	fmt.Printf("peers %d, layer %s, %.0f s\n", n, layer, secs)
 	fmt.Printf("received per participant: video %.0f kbit/s (%.0f packets/s), audio %.0f kbit/s (%.0f packets/s)\n",
 		perPeer(total[0])*8/1000, perPeer(total[1]), perPeer(total[2])*8/1000, perPeer(total[3]))
 	packets := float64(total[1]+total[3]) / secs
 	bytes := float64(total[0]+total[2]) / secs
 	fmt.Printf("publishers wrote %.0f video packets/s\n", float64(sent)/secs)
+	fmt.Printf("publishers wrote %d audio packets (%.2f/s per participant), %d write errors\n", written, perPeer(written), failed)
+	fmt.Printf("audio delivery delay: p50 %s, p95 %s, p99 %s\n", delays.percentile(50), delays.percentile(95), delays.percentile(99))
 	fmt.Printf("net change in missing video packets: %d (%.2f/s)\n", video, float64(video)/secs)
 	fmt.Printf("net change in missing audio packets: %d (%.2f/s)\n", audio, float64(audio)/secs)
 	if duration >= time.Second {
 		fmt.Printf("visible video tracks with a full second of no packets: %d of %d\n", stalled, visible)
+		fmt.Printf("audio tracks with a full second of no packets: %d of %d\n", silent, micCount)
 	}
 	fmt.Printf("total RTP received by subscribers: %.1f Mbit/s, %.0f packets/s\n", bytes*8/1e6, packets)
 	if screen {
 		reportScreen(stats, screenStart, secs)
 	}
 	return nil
+}
+
+func cameraRates(start map[*videoTrack]int64, layer string, secs float64) [3][]int {
+	var groups [3][]int
+	for v, before := range start {
+		if !v.screen {
+			i := v.layer(layer) + 1
+			groups[i] = append(groups[i], int(float64(v.bytes.Load()-before)*8/secs/1000))
+		}
+	}
+	return groups
 }
 
 func snapshot(stats []*counters) [][4]int64 {
@@ -357,9 +411,8 @@ func udp4Only() webrtc.SettingEngine {
 	return se
 }
 
-// participant joins the room "load", publishes, and receives every track at layer until
-// ctx ends.
-func participant(ctx context.Context, url, name string, layer, visible int, screen bool, c *counters) error {
+// participant publishes and subscribes in one room until ctx ends.
+func participant(ctx context.Context, url, name string, view meeting, screen bool, c *counters) error {
 	ws, _, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
 		return fmt.Errorf("%s: dial: %w", name, err)
@@ -376,7 +429,7 @@ func participant(ctx context.Context, url, name string, layer, visible int, scre
 		defer wmu.Unlock()
 		return ws.Write(ctx, websocket.MessageText, data)
 	}
-	if err := send(sfu.Message{Type: "join", Room: "load", Name: name}); err != nil {
+	if err := send(sfu.Message{Type: "join", Room: view.room, Name: name}); err != nil {
 		return err
 	}
 
@@ -398,14 +451,15 @@ func participant(ctx context.Context, url, name string, layer, visible int, scre
 	}
 	defer func() { _ = sub.Close() }()
 	sub.OnTrack(func(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
-		c.receive(remote, receiver, visible, func(hidden bool) {
-			l := layer
-			if hidden {
-				l = -1
+		c.receive(remote, receiver, view, func(layer int) error {
+			if layer == 0 {
+				return nil
 			}
-			if l != 0 {
-				_ = send(sfu.Message{Type: "layer", ID: remote.StreamID(), Track: remote.ID(), Layer: &l})
+			m := sfu.Message{Type: "layer", ID: remote.StreamID(), Track: remote.ID(), Layer: &layer}
+			if view.layer == "pinned" && layer == 1 {
+				m.Priority = "pinned"
 			}
+			return send(m)
 		})
 	})
 	errc := make(chan error, 1)
@@ -614,20 +668,24 @@ func (g *sequenceGaps) add(seq uint16) int64 {
 }
 
 // receive counts what remote delivers until it ends. For a video track it first calls
-// show with whether the track falls outside the -visible page.
-func (c *counters) receive(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver, visible int, show func(hidden bool)) {
+// show with the requested layer, or -1 for a hidden camera.
+func (c *counters) receive(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver, view meeting, show func(layer int) error) {
 	// Sender reports supply the timestamps that subscribers echo for RTT.
 	go drainRTCP(receiver.Read)
 	isVideo := remote.Kind() == webrtc.RTPCodecTypeVideo
 	isScreen := isVideo && strings.HasSuffix(remote.StreamID(), "-screen")
 	var perTrack *videoTrack
+	var mic *atomic.Int64
 	lost := &audioLost
 	if isVideo {
-		perTrack = c.video(remote.StreamID(), isScreen, visible)
-		show(perTrack.hidden)
+		perTrack = c.video(remote.StreamID(), isScreen, view.visible)
+		if err := show(perTrack.layer(view.layer)); err != nil {
+			c.requestFailed.Store(true)
+			slog.Warn("cannot request camera layer", "stream", remote.StreamID(), "err", err)
+		}
 		lost = &videoLost
 	} else {
-		c.tracks.Add(1)
+		mic = c.audio(remote.StreamID())
 	}
 	buf := make([]byte, 1500)
 	var pkt rtp.Packet
@@ -638,6 +696,9 @@ func (c *counters) receive(remote *webrtc.TrackRemote, receiver *webrtc.RTPRecei
 			return
 		}
 		if pkt.Unmarshal(buf[:n]) == nil {
+			if !isVideo {
+				audioDelay.observe(pkt.Payload, time.Since(audioStart))
+			}
 			if gap := gaps.add(pkt.SequenceNumber); gap != 0 {
 				lost.Add(gap)
 				if isScreen {
@@ -654,6 +715,7 @@ func (c *counters) receive(remote *webrtc.TrackRemote, receiver *webrtc.RTPRecei
 			c.videoBytes.Add(int64(n))
 			c.videoPackets.Add(1)
 		} else {
+			mic.Add(1)
 			c.audioBytes.Add(int64(n))
 			c.audioPackets.Add(1)
 		}
@@ -806,7 +868,12 @@ func sendAudio(ctx context.Context, track *webrtc.TrackLocalStaticRTP) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			_ = track.WriteRTP(pkt)
+			stampAudio(payload, time.Since(audioStart))
+			if err := track.WriteRTP(pkt); err != nil {
+				audioWriteErrors.Add(1)
+			} else {
+				audioSent.Add(1)
+			}
 			pkt.SequenceNumber++
 			pkt.Timestamp += 960
 		}
@@ -831,7 +898,7 @@ type galeneMessage struct {
 }
 
 // galeneParticipant is participant speaking Galene's protocol.
-func galeneParticipant(ctx context.Context, url, name string, layer, visible int, c *counters) error {
+func galeneParticipant(ctx context.Context, url, name string, view meeting, c *counters) error {
 	ws, _, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
 		return fmt.Errorf("%s: dial: %w", name, err)
@@ -850,12 +917,12 @@ func galeneParticipant(ctx context.Context, url, name string, layer, visible int
 	}
 	// Galene forwards the first simulcast track for "video" and the last for "video-low".
 	video := "video-low"
-	if layer == 1 {
+	if view.layer == "high" {
 		video = "video"
 	}
 	for _, m := range []galeneMessage{
 		{Type: "handshake", Version: []string{"2"}, Id: name},
-		{Type: "join", Kind: "join", Group: "load", Username: &name, Password: "load"},
+		{Type: "join", Kind: "join", Group: view.room, Username: &name, Password: "load"},
 		{Type: "request", Request: map[string][]string{"": {"audio", video}}},
 	} {
 		if err := send(m); err != nil {
@@ -869,7 +936,7 @@ func galeneParticipant(ctx context.Context, url, name string, layer, visible int
 	}
 	defer func() { _ = p.pc.Close() }()
 	s := &galeneSession{
-		ws: ws, send: send, counters: c, visible: visible,
+		ws: ws, send: send, counters: c, view: view,
 		upID: name, up: p.pc,
 		down:    map[string]*webrtc.PeerConnection{},
 		pending: map[string][]webrtc.ICECandidateInit{},
@@ -893,7 +960,7 @@ type galeneSession struct {
 	ws       *websocket.Conn
 	send     func(galeneMessage) error
 	counters *counters
-	visible  int
+	view     meeting
 	upID     string
 	up       *webrtc.PeerConnection
 	down     map[string]*webrtc.PeerConnection
@@ -988,10 +1055,14 @@ func (s *galeneSession) subscribe(id, sdp string) error {
 		}
 		s.down[id] = pc
 		pc.OnTrack(func(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
-			s.counters.receive(remote, receiver, s.visible, func(hidden bool) {
-				if hidden {
-					_ = s.send(galeneMessage{Type: "requestStream", Id: id, Request: []string{"audio"}})
+			s.counters.receive(remote, receiver, s.view, func(layer int) error {
+				switch {
+				case layer == -1:
+					return s.send(galeneMessage{Type: "requestStream", Id: id, Request: []string{"audio"}})
+				case s.view.layer == "pinned" && layer == 1:
+					return s.send(galeneMessage{Type: "requestStream", Id: id, Request: []string{"audio", "video"}})
 				}
+				return nil
 			})
 		})
 	}
