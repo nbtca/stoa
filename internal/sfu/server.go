@@ -41,7 +41,7 @@ type TrackInfo struct {
 	Meeting string
 	Track   string
 	Source  string
-	// User is the m1ngsama ID subject of the publisher, empty for a guest.
+	// User is the identity of the publisher, empty for a guest.
 	User string
 	Name string
 }
@@ -55,7 +55,7 @@ type Sink interface {
 
 // Admission is what a participant may do in the room it joins.
 type Admission struct {
-	// User is the m1ngsama ID subject of a signed-in participant, empty for a guest.
+	// User is the identity of a signed-in participant, empty for a guest.
 	User string
 	// Name replaces the name the client asked for when the participant is signed in.
 	Name string

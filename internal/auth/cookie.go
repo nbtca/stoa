@@ -12,7 +12,10 @@ import (
 
 // sealer signs small JSON values for cookies with HMAC-SHA256. The values are readable
 // by the browser; they must not hold secrets.
-type sealer struct{ key []byte }
+type sealer struct {
+	key     []byte
+	context string
+}
 
 type sealed[T any] struct {
 	Value   T     `json:"v"`
@@ -49,6 +52,7 @@ func unseal[T any](s sealer, cookie string, now time.Time) (T, error) {
 
 func (s sealer) sign(b string) string {
 	m := hmac.New(sha256.New, s.key)
+	m.Write([]byte(s.context))
 	m.Write([]byte(b))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }

@@ -39,7 +39,8 @@ func run() (err error) {
 	publicIPs := flag.String("public-ip", "", "comma-separated public `addresses` to advertise when behind 1:1 NAT")
 	static := flag.String("static", "", "`directory` of the built web client to serve at /")
 	origin := flag.String("origin", "http://localhost:8080", "public `origin` people reach Stoa at, such as https://meet.m1ng.space")
-	issuer := flag.String("issuer", "https://auth.m1ng.space", "m1ngsama ID `origin` that signs people in")
+	issuer := flag.String("issuer", "", "identity provider `origin` (defaults to m1ngsama ID or NBTCA when configured)")
+	nbtcaClientID := flag.String("nbtca-client-id", "", "use NBTCA accounts with this Logto public client `ID`")
 	data := flag.String("data", "data", "`directory` for created rooms, recordings, and the session key")
 	debug := flag.Bool("debug", false, "log debug messages")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -62,7 +63,7 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	signIn, err := auth.New(auth.Config{Issuer: *issuer, Origin: *origin, Key: key})
+	signIn, err := auth.New(auth.Config{Issuer: *issuer, NBTCAClientID: *nbtcaClientID, Origin: *origin, Key: key})
 	if err != nil {
 		return err
 	}
