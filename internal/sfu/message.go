@@ -56,7 +56,7 @@ type PeerInfo struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Hand bool   `json:"hand,omitempty"`
-	// Verified is true for a participant signed in through m1ngsama ID.
+	// Verified is true for a participant signed in through the configured provider.
 	Verified  bool `json:"verified,omitempty"`
 	Moderator bool `json:"moderator,omitempty"`
 	MicOff    bool `json:"micOff,omitempty"`

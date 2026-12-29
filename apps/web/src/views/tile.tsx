@@ -5,6 +5,7 @@ import { type Layer, watchLayer } from "../media/layers.ts";
 import { useSpeaking } from "../media/speaking.ts";
 import { chooseSpeaker, speaker } from "../stores/devices.ts";
 import { setAudioBlocked } from "../stores/meeting.ts";
+import { signInMethod } from "../stores/room.ts";
 import { Avatar } from "../ui/avatar.tsx";
 import { Icon } from "../ui/icon.tsx";
 
@@ -141,7 +142,7 @@ export function Tile({
         {label}
         {moderator && <span className="badge">主持人</span>}
         {verified && !moderator && (
-          <span className="badge" title="已通过 m1ngsama ID 登录">
+          <span className="badge" title={`已通过 ${signInMethod.value}`}>
             已验证
           </span>
         )}

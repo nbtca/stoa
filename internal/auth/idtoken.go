@@ -1,12 +1,14 @@
-// Package auth signs people in through m1ngsama ID and keeps their session in a signed cookie.
+// Package auth signs people in through m1ngsama ID or NBTCA and keeps their session in a signed cookie.
 package auth
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,9 +16,9 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 )
 
-// Identity is a person m1ngsama ID has vouched for.
+// Identity is a person authenticated by the configured provider.
 type Identity struct {
-	// Sub is the stable central identity ID.
+	// Session returns an issuer-specific Sub for room ownership.
 	Sub  string `json:"sub"`
 	Name string `json:"name"`
 }
@@ -25,7 +27,8 @@ type idClaims struct {
 	jwt.Claims
 	Name              string  `json:"name"`
 	PreferredUsername string  `json:"preferred_username"`
-	Email             string  `json:"email"`
+	Username          string  `json:"username"`
+	AuthorizedParty   string  `json:"azp"`
 	Nonce             string  `json:"nonce"`
 	TokenUse          *string `json:"token_use"`
 }
@@ -36,6 +39,8 @@ const jwksRefresh = time.Minute
 // verifier checks ID tokens from one issuer for one audience against the issuer's JWKS.
 type verifier struct {
 	issuer, audience, jwksURL string
+	algorithms                []jose.SignatureAlgorithm
+	nbtca                     bool
 	client                    *http.Client
 	now                       func() time.Time
 
@@ -44,19 +49,22 @@ type verifier struct {
 	fetched time.Time
 }
 
-func newVerifier(issuer, audience string, client *http.Client) *verifier {
-	return &verifier{
-		issuer:   issuer,
-		audience: audience,
-		jwksURL:  issuer + "/oidc/jwks",
-		client:   client,
-		now:      time.Now,
+func newVerifier(cfg Config) *verifier {
+	v := &verifier{
+		issuer: cfg.Issuer, audience: "stoa", jwksURL: cfg.Issuer + "/oidc/jwks",
+		client: cfg.Client, algorithms: []jose.SignatureAlgorithm{jose.EdDSA},
 	}
+	if cfg.NBTCAClientID != "" {
+		v.nbtca = true
+		v.issuer += "/oidc"
+		v.audience = cfg.NBTCAClientID
+		v.algorithms = []jose.SignatureAlgorithm{jose.RS256, jose.PS256, jose.ES384}
+	}
+	return v
 }
 
-// verify checks the signature, issuer, audience, expiry, and nonce of an ID token from /sso/start.
 func (v *verifier) verify(ctx context.Context, raw, nonce string) (Identity, error) {
-	tok, err := jwt.ParseSigned(raw, []jose.SignatureAlgorithm{jose.EdDSA})
+	tok, err := jwt.ParseSigned(raw, v.algorithms)
 	if err != nil {
 		return Identity{}, fmt.Errorf("parse ID token: %w", err)
 	}
@@ -78,21 +86,29 @@ func (v *verifier) verify(ctx context.Context, raw, nonce string) (Identity, err
 	}, 30*time.Second); err != nil {
 		return Identity{}, fmt.Errorf("verify ID token: %w", err)
 	}
+	if v.nbtca {
+		if len(c.Audience) != 1 || (c.AuthorizedParty != "" && c.AuthorizedParty != v.audience) {
+			return Identity{}, errors.New("ID token is for another client")
+		}
+		if c.IssuedAt == nil {
+			return Identity{}, errors.New("ID token has no issue time")
+		}
+	}
 	if c.Expiry == nil {
 		return Identity{}, errors.New("ID token has no expiry")
 	}
 	if c.TokenUse != nil {
 		return Identity{}, errors.New("an access token is not an ID token")
 	}
-	if c.Nonce != nonce {
+	if nonce == "" || c.Nonce != nonce {
 		return Identity{}, errors.New("ID token nonce does not match this sign-in")
 	}
 	if c.Subject == "" {
 		return Identity{}, errors.New("ID token has no subject")
 	}
-	name := c.Name
-	if name == "" {
-		name = c.PreferredUsername
+	name := cmp.Or(c.Name, c.PreferredUsername)
+	if v.nbtca {
+		name = cmp.Or(strings.TrimSpace(c.Name), strings.TrimSpace(c.Username), strings.TrimSpace(c.PreferredUsername), "已登录用户")
 	}
 	return Identity{Sub: c.Subject, Name: name}, nil
 }

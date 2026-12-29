@@ -1,5 +1,5 @@
 import { signIn, signOut } from "../api.ts";
-import { me } from "../stores/room.ts";
+import { me, signInMethod } from "../stores/room.ts";
 import { Button } from "../ui/button.tsx";
 import styles from "./lobby.module.css";
 
@@ -18,7 +18,7 @@ export function SignedIn() {
   ) : (
     <p className={styles.account}>
       <Button onClick={() => signIn(location.pathname)} variant="link">
-        用 m1ngsama ID 登录
+        用 {signInMethod.value}
       </Button>
     </p>
   );
