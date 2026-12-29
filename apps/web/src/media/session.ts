@@ -100,6 +100,11 @@ type ServerMessage =
   | { type: "layers"; track: string; layers: Array<boolean> }
   | { type: "error"; error: string };
 
+type LayerRequest = {
+  layer: Layer;
+  priority: "pinned" | "speaker" | undefined;
+};
+
 type ClientMessage =
   | {
       type: "join";
@@ -112,7 +117,7 @@ type ClientMessage =
   | { type: "state"; micOff: boolean; cameraOff: boolean }
   | { type: "offer"; target: "pub"; sdp: string; sources: Record<string, Source> }
   | { type: "answer"; target: "sub"; sdp: string }
-  | { type: "layer"; id: string; track: string; layer: Layer }
+  | ({ type: "layer"; id: string; track: string } & LayerRequest)
   | { type: "chat"; text: string }
   | { type: "hand"; hand: boolean }
   | { type: "mute"; id: string }
@@ -187,7 +192,7 @@ export class Session {
   #lostAt = 0;
   #sources = new Map<string, Source>();
   // The layer each peer's camera tile needs, kept until the peer's video track exists.
-  #layers = new Map<string, Layer>();
+  #layers = new Map<string, LayerRequest>();
   #screenSenders: Array<RTCRtpSender> = [];
   // What the current share shows; a reconnect publishes the screen again the same way.
   #shareKind: ShareKind = "text";
@@ -375,16 +380,16 @@ export class Session {
   }
 
   /** Asks the server for one simulcast layer of a peer's camera video. */
-  setLayer(peer: Peer, layer: Layer) {
-    this.#layers.set(peer.id, layer);
-    this.#sendLayer(peer.id);
+  setLayer(id: string, request: LayerRequest) {
+    this.#layers.set(id, request);
+    this.#sendLayer(id);
   }
 
   #sendLayer(id: string) {
-    const layer = this.#layers.get(id);
+    const request = this.#layers.get(id);
     const track = this.peers.value.get(id)?.stream?.getVideoTracks()[0];
-    if (layer !== undefined && track && this.#ws.readyState === WebSocket.OPEN) {
-      this.#send({ type: "layer", id, track: track.id, layer });
+    if (request && track && this.#ws.readyState === WebSocket.OPEN) {
+      this.#send({ type: "layer", id, track: track.id, ...request });
     }
   }
 

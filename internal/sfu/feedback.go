@@ -58,6 +58,7 @@ func (d *downTrack) noteREMB(r *rtcp.ReceiverEstimatedMaximumBitrate) {
 	defer d.mu.Unlock()
 	if len(r.SSRCs) > 0 && r.SSRCs[0] == d.ssrc && r.Bitrate >= 0 && r.Bitrate < 1<<63 {
 		d.stats.rembKbps.Store(int64(r.Bitrate / 1000))
+		d.stats.rembAt.Store(time.Now().UnixNano())
 	}
 }
 

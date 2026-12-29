@@ -73,8 +73,9 @@ type participant struct {
 	closed      bool
 	chatTokens  tokens
 	// joinedAt is when the participant joined a room, zero before.
-	joinedAt time.Time
-	stats    traffic
+	joinedAt  time.Time
+	stats     traffic
+	bandwidth bandwidth
 }
 
 func serveParticipant(readCtx context.Context, srv *Server, ws *websocket.Conn, admit func(room string) (Admission, error)) {
@@ -224,7 +225,7 @@ func (p *participant) handle(m Message) {
 	case "answer":
 		p.handleAnswer(m.SDP)
 	case "layer":
-		p.setLayer(m.ID, m.Track, *m.Layer)
+		p.setLayer(m.ID, m.Track, *m.Layer, m.Priority)
 	case "chat":
 		p.chat(m.Text)
 	case "hand":
@@ -289,8 +290,11 @@ func (p *participant) setState(st mediaState) {
 
 // subscription is one track this participant receives.
 type subscription struct {
-	down   *downTrack
-	sender *webrtc.RTPSender
+	down       *downTrack
+	sender     *webrtc.RTPSender
+	requested  int
+	hasRequest bool
+	priority   string
 }
 
 func (p *participant) join(m Message) {
@@ -490,7 +494,7 @@ func (p *participant) subscribe(t *track) {
 	}
 	p.subs[t] = subscription{down: d, sender: sender}
 	t.addDown(d)
-	go t.readFeedback(d, sender, p.q)
+	go t.readFeedback(d, sender, p)
 	p.offer()
 }
 
@@ -501,6 +505,9 @@ func (p *participant) unsubscribe(t *track) {
 	}
 	delete(p.subs, t)
 	t.removeDown(sub.down)
+	if p.bandwidth.budget > 0 && t.kind == webrtc.RTPCodecTypeVideo {
+		p.allocate(false)
+	}
 	if err := p.sub.RemoveTrack(sub.sender); err != nil {
 		p.fail(err)
 		return
@@ -510,11 +517,19 @@ func (p *participant) unsubscribe(t *track) {
 
 // setLayer switches the simulcast layer this participant receives for one track.
 // Unknown tracks are ignored, because the track may have ended while the request was in flight.
-func (p *participant) setLayer(owner, trackID string, layer int) {
+func (p *participant) setLayer(owner, trackID string, layer int, priority string) {
 	for t, sub := range p.subs {
-		if t.owner.id == owner && t.id == trackID {
-			sub.down.setLayer(layer)
-			t.demandChanged()
+		if t.owner.id == owner && t.id == trackID && t.kind == webrtc.RTPCodecTypeVideo {
+			if sub.hasRequest && sub.requested == layer && sub.priority == priority {
+				return
+			}
+			sub.requested, sub.priority, sub.hasRequest = layer, priority, true
+			p.subs[t] = sub
+			if p.bandwidth.budget > 0 {
+				p.allocate(false)
+			} else {
+				sub.apply(t, layer)
+			}
 			return
 		}
 	}
