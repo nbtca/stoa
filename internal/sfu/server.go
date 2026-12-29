@@ -161,8 +161,9 @@ func (s *Server) Close() error {
 	return errors.Join(s.udpMux.Close(), s.tcpMux.Close())
 }
 
-func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrtc.API, error) {
-	m := &webrtc.MediaEngine{}
+// RegisterCodecs configures the Opus and VP8 payloads used by the SFU
+// and its load generator. Retransmissions use the original SSRC.
+func RegisterCodecs(m *webrtc.MediaEngine) error {
 	codecs := []struct {
 		params webrtc.RTPCodecParameters
 		kind   webrtc.RTPCodecType
@@ -181,10 +182,18 @@ func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrt
 	}
 	for _, c := range codecs {
 		if err := m.RegisterCodec(c.params, c.kind); err != nil {
-			return nil, fmt.Errorf("register codec %s: %w", c.params.MimeType, err)
+			return fmt.Errorf("register codec %s: %w", c.params.MimeType, err)
 		}
 	}
 
+	return nil
+}
+
+func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrtc.API, error) {
+	m := &webrtc.MediaEngine{}
+	if err := RegisterCodecs(m); err != nil {
+		return nil, err
+	}
 	if err := webrtc.ConfigureSimulcastExtensionHeaders(m); err != nil {
 		return nil, fmt.Errorf("configure simulcast header extensions: %w", err)
 	}

@@ -11,6 +11,8 @@
 //
 // Run both sides on Linux. On macOS loopback, more than about ten participants at the
 // high layer lose packets and DTLS handshakes before they reach the SFU.
+// Use sample.sh on each host during the measurement to record CPU, RSS, interface
+// traffic and UDP buffer errors. Subscriber counts cover only RTP that arrived.
 package main
 
 import (
@@ -19,6 +21,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/pprof"
@@ -33,6 +36,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/pion/interceptor"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 
@@ -130,14 +134,65 @@ const screenBitrate = 3_000_000
 type counters struct {
 	videoBytes, videoPackets, audioBytes, audioPackets atomic.Int64
 	tracks                                             atomic.Int64
-	// videos counts the video tracks received, for -visible.
-	videos atomic.Int64
 	// screenBytes, screenPackets and screenLost count the shared screen's video, which
 	// only the viewers receive.
 	screenBytes, screenPackets, screenLost atomic.Int64
-	// perTrack holds the video bytes received from each publisher, for the histogram.
+
 	mu       sync.Mutex
-	perTrack map[string]*atomic.Int64
+	cameras  int
+	perTrack map[string]*videoTrack
+}
+
+type videoTrack struct {
+	bytes  atomic.Int64
+	hidden bool
+}
+
+// Galene can replace a camera track when its low encoding arrives. Keep
+// the publisher's place on the page and count its bytes across both tracks.
+func (c *counters) video(id string, screen bool, visible int) *videoTrack {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if v := c.perTrack[id]; v != nil {
+		return v
+	}
+	if !screen {
+		c.cameras++
+	}
+	v := &videoTrack{hidden: !screen && visible > 0 && c.cameras > visible}
+	c.perTrack[id] = v
+	c.tracks.Add(1)
+	return v
+}
+
+// Sequence gaps reveal loss only when another packet arrives. Sample the byte
+// counters once a second to catch visible tracks that stop sending altogether.
+type videoWatch map[*videoTrack]int64
+
+func watchVideos(stats []*counters) videoWatch {
+	watch := make(videoWatch)
+	for _, s := range stats {
+		s.mu.Lock()
+		for _, v := range s.perTrack {
+			if !v.hidden {
+				watch[v] = v.bytes.Load()
+			}
+		}
+		s.mu.Unlock()
+	}
+	return watch
+}
+
+func (w videoWatch) sample() int {
+	before := len(w)
+	for v, last := range w {
+		if now := v.bytes.Load(); now == last {
+			delete(w, v)
+		} else {
+			w[v] = now
+		}
+	}
+	return before - len(w)
 }
 
 func runPeers(join func(context.Context, string, *counters) error, n, layer int, screen bool, duration time.Duration) error {
@@ -146,7 +201,7 @@ func runPeers(join func(context.Context, string, *counters) error, n, layer int,
 	stats := make([]*counters, n)
 	errc := make(chan error, n)
 	for i := range n {
-		stats[i] = &counters{perTrack: map[string]*atomic.Int64{}}
+		stats[i] = &counters{perTrack: map[string]*videoTrack{}}
 		go func() { errc <- join(ctx, fmt.Sprintf("load-%d", i), stats[i]) }()
 	}
 
@@ -173,29 +228,38 @@ func runPeers(join func(context.Context, string, *counters) error, n, layer int,
 	}
 	// Let layer switches and keyframes settle before measuring.
 	time.Sleep(3 * time.Second)
-	sent0, lost0 := sentPackets.Load(), lostPackets.Load()
+	sent0, video0, audio0 := sentPackets.Load(), videoLost.Load(), audioLost.Load()
 	start := snapshot(stats)
 	screenStart := screenSnapshot(stats)
 	trackStart := map[string]int64{}
 	stats[0].mu.Lock()
 	for id, v := range stats[0].perTrack {
-		trackStart[id] = v.Load()
+		trackStart[id] = v.bytes.Load()
 	}
 	stats[0].mu.Unlock()
+	watch := watchVideos(stats)
+	visible := len(watch)
+	stalled := 0
 	began := time.Now()
 	fmt.Fprintf(os.Stderr, "all %d participants receive everyone; measuring for %s\n", n, duration)
-	select {
-	case err := <-errc:
-		return err
-	case <-time.After(duration):
+	for left := duration; left > 0; left -= time.Second {
+		select {
+		case err := <-errc:
+			return err
+		case <-time.After(min(left, time.Second)):
+			if left >= time.Second {
+				stalled += watch.sample()
+			}
+		}
 	}
 	end := snapshot(stats)
-	sent, lost := sentPackets.Load()-sent0, lostPackets.Load()-lost0
+	sent := sentPackets.Load() - sent0
+	video, audio := videoLost.Load()-video0, audioLost.Load()-audio0
 	secs := time.Since(began).Seconds()
 	var rates []int
 	stats[0].mu.Lock()
 	for id, v := range stats[0].perTrack {
-		rates = append(rates, int(float64(v.Load()-trackStart[id])*8/secs/1000))
+		rates = append(rates, int(float64(v.bytes.Load()-trackStart[id])*8/secs/1000))
 	}
 	stats[0].mu.Unlock()
 	slices.Sort(rates)
@@ -213,10 +277,13 @@ func runPeers(join func(context.Context, string, *counters) error, n, layer int,
 		perPeer(total[0])*8/1000, perPeer(total[1]), perPeer(total[2])*8/1000, perPeer(total[3]))
 	packets := float64(total[1]+total[3]) / secs
 	bytes := float64(total[0]+total[2]) / secs
-	// SRTP adds a 10-byte tag, and UDP and IPv4 headers 28 bytes, to each RTP packet.
-	fmt.Printf("publishers wrote %.0f video packets/s; subscribers missed %.0f/s\n", float64(sent)/secs, float64(lost)/secs)
-	fmt.Printf("server egress: %.1f Mbit/s of RTP, about %.1f Mbit/s on the wire, %.0f packets/s\n",
-		bytes*8/1e6, (bytes+packets*38)*8/1e6, packets)
+	fmt.Printf("publishers wrote %.0f video packets/s\n", float64(sent)/secs)
+	fmt.Printf("net change in missing video packets: %d (%.2f/s)\n", video, float64(video)/secs)
+	fmt.Printf("net change in missing audio packets: %d (%.2f/s)\n", audio, float64(audio)/secs)
+	if duration >= time.Second {
+		fmt.Printf("visible video tracks with a full second of no packets: %d of %d\n", stalled, visible)
+	}
+	fmt.Printf("total RTP received by subscribers: %.1f Mbit/s, %.0f packets/s\n", bytes*8/1e6, packets)
 	if screen {
 		reportScreen(stats, screenStart, secs)
 	}
@@ -264,7 +331,7 @@ func reportScreen(stats []*counters, start [][3]int64, secs float64) {
 // tell the simulcast encodings apart.
 var publisherAPI = func() *webrtc.API {
 	m := &webrtc.MediaEngine{}
-	if err := m.RegisterDefaultCodecs(); err != nil {
+	if err := sfu.RegisterCodecs(m); err != nil {
 		panic(err)
 	}
 	if err := webrtc.ConfigureSimulcastExtensionHeaders(m); err != nil {
@@ -276,7 +343,7 @@ var publisherAPI = func() *webrtc.API {
 // subscriberAPI matches publisherAPI without the simulcast extensions.
 var subscriberAPI = func() *webrtc.API {
 	m := &webrtc.MediaEngine{}
-	if err := m.RegisterDefaultCodecs(); err != nil {
+	if err := sfu.RegisterCodecs(m); err != nil {
 		panic(err)
 	}
 	return webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithSettingEngine(udp4Only()))
@@ -330,8 +397,8 @@ func participant(ctx context.Context, url, name string, layer, visible int, scre
 		return err
 	}
 	defer func() { _ = sub.Close() }()
-	sub.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		c.receive(remote, visible, func(hidden bool) {
+	sub.OnTrack(func(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
+		c.receive(remote, receiver, visible, func(hidden bool) {
 			l := layer
 			if hidden {
 				l = -1
@@ -396,18 +463,17 @@ func publish(name string, rids ...string) (p *publication, err error) {
 	if p.audio, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "mic", name); err != nil {
 		return nil, err
 	}
-	if _, err = pc.AddTrack(p.audio); err != nil {
+	audio, err := pc.AddTrack(p.audio)
+	if err != nil {
 		return nil, err
 	}
-	// Drain RTCP so the senders' buffers do not fill.
-	for _, s := range pc.GetSenders() {
-		go func() {
-			for {
-				if _, _, err := s.ReadRTCP(); err != nil {
-					return
-				}
-			}
-		}()
+	go drainRTCP(audio.Read)
+	// RTPSender.Read only services the first encoding. Each RID needs a
+	// reader for Pion to answer NACKs on that layer.
+	for _, rid := range rids {
+		go drainRTCP(func(buf []byte) (int, interceptor.Attributes, error) {
+			return p.sender.ReadSimulcast(buf, rid)
+		})
 	}
 	var once sync.Once
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
@@ -430,15 +496,23 @@ func (p *publication) addScreen(name string) error {
 	if err != nil {
 		return err
 	}
-	go func() {
-		for {
-			if _, _, err := s.ReadRTCP(); err != nil {
-				return
-			}
-		}
-	}()
+	go drainRTCP(s.Read)
 	p.screen, p.screenSender = t, s
 	return nil
+}
+
+// Pion processes RTCP in its read interceptors. The load generator does
+// not need to unmarshal the same packets a second time.
+func drainRTCP(read func([]byte) (int, interceptor.Attributes, error)) {
+	buf := make([]byte, 1500)
+	for {
+		if _, _, err := read(buf); err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
+				slog.Warn("RTCP reader stopped", "err", err)
+			}
+			return
+		}
+	}
 }
 
 // offer returns the publisher's offer with all its candidates.
@@ -513,48 +587,62 @@ func (p *publication) run(ctx context.Context, name string, errc <-chan error) e
 	}
 }
 
+type sequenceGaps struct {
+	last     uint16
+	received uint64
+}
+
+// add returns the change in missing packets. A late packet can fill a gap
+// only once within Pion's 64-packet SRTP replay window.
+func (g *sequenceGaps) add(seq uint16) int64 {
+	if g.received == 0 {
+		// We cannot count packets from before the first one we saw.
+		g.last, g.received = seq, ^uint64(0)
+		return 0
+	}
+	step := int16(seq - g.last)
+	if step > 0 {
+		g.received = g.received<<step | 1
+		g.last = seq
+		return int64(step - 1)
+	}
+	if bit := uint64(1) << (g.last - seq); bit != 0 && g.received&bit == 0 {
+		g.received |= bit
+		return -1
+	}
+	return 0
+}
+
 // receive counts what remote delivers until it ends. For a video track it first calls
 // show with whether the track falls outside the -visible page.
-func (c *counters) receive(remote *webrtc.TrackRemote, visible int, show func(hidden bool)) {
-	c.tracks.Add(1)
+func (c *counters) receive(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver, visible int, show func(hidden bool)) {
+	// Sender reports supply the timestamps that subscribers echo for RTT.
+	go drainRTCP(receiver.Read)
 	isVideo := remote.Kind() == webrtc.RTPCodecTypeVideo
 	isScreen := isVideo && strings.HasSuffix(remote.StreamID(), "-screen")
-	perTrack := &atomic.Int64{}
+	var perTrack *videoTrack
+	lost := &audioLost
 	if isVideo {
-		// Like a grid page, the first visible videos to arrive are shown and the rest paused.
-		// A shared screen is always shown.
-		show(!isScreen && visible > 0 && c.videos.Add(1) > int64(visible))
-		c.mu.Lock()
-		c.perTrack[remote.StreamID()] = perTrack
-		c.mu.Unlock()
+		perTrack = c.video(remote.StreamID(), isScreen, visible)
+		show(perTrack.hidden)
+		lost = &videoLost
+	} else {
+		c.tracks.Add(1)
 	}
 	buf := make([]byte, 1500)
 	var pkt rtp.Packet
-	var last uint16
-	seen := false
+	var gaps sequenceGaps
 	for {
 		n, _, err := remote.Read(buf)
 		if err != nil {
 			return
 		}
-		if isVideo && pkt.Unmarshal(buf[:n]) == nil {
-			if seen {
-				switch gap := int16(pkt.SequenceNumber - last - 1); {
-				case gap > 0:
-					lostPackets.Add(int64(gap))
-					if isScreen {
-						c.screenLost.Add(int64(gap))
-					}
-				case gap < -1:
-					// A late packet fills a gap counted earlier.
-					lostPackets.Add(-1)
-					if isScreen {
-						c.screenLost.Add(-1)
-					}
+		if pkt.Unmarshal(buf[:n]) == nil {
+			if gap := gaps.add(pkt.SequenceNumber); gap != 0 {
+				lost.Add(gap)
+				if isScreen {
+					c.screenLost.Add(gap)
 				}
-			}
-			if !seen || int16(pkt.SequenceNumber-last) > 0 {
-				last, seen = pkt.SequenceNumber, true
 			}
 		}
 		if isScreen {
@@ -562,7 +650,7 @@ func (c *counters) receive(remote *webrtc.TrackRemote, visible int, show func(hi
 			c.screenPackets.Add(1)
 		}
 		if isVideo {
-			perTrack.Add(int64(n))
+			perTrack.bytes.Add(int64(n))
 			c.videoBytes.Add(int64(n))
 			c.videoPackets.Add(1)
 		} else {
@@ -613,8 +701,7 @@ func signalling(ctx context.Context, ws *websocket.Conn, pub, sub *webrtc.PeerCo
 	}
 }
 
-// lostPackets counts video packets missing from the sequence numbers subscribers saw.
-var lostPackets atomic.Int64
+var videoLost, audioLost atomic.Int64
 
 // sentPackets counts video packets the publishers wrote, for comparing with what arrives.
 var sentPackets atomic.Int64
@@ -867,15 +954,16 @@ func (s *galeneSession) handle(m galeneMessage) error {
 		if m.Id == s.upID {
 			pc = s.up
 		}
-		if pc == nil || m.Candidate == nil {
+		if m.Id == "" || m.Candidate == nil {
 			return fmt.Errorf("bad candidate for connection %q", m.Id)
 		}
-		if pc.RemoteDescription() == nil {
+		if pc == nil || pc.RemoteDescription() == nil {
 			s.pending[m.Id] = append(s.pending[m.Id], *m.Candidate)
 			return nil
 		}
 		return pc.AddICECandidate(*m.Candidate)
 	case "close":
+		delete(s.pending, m.Id)
 		pc := s.down[m.Id]
 		if pc == nil {
 			// Galene also closes connections it never offered, such as one to a
@@ -899,8 +987,8 @@ func (s *galeneSession) subscribe(id, sdp string) error {
 			return err
 		}
 		s.down[id] = pc
-		pc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-			s.counters.receive(remote, s.visible, func(hidden bool) {
+		pc.OnTrack(func(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
+			s.counters.receive(remote, receiver, s.visible, func(hidden bool) {
 				if hidden {
 					_ = s.send(galeneMessage{Type: "requestStream", Id: id, Request: []string{"audio"}})
 				}
