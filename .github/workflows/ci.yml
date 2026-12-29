@@ -50,3 +50,23 @@ jobs:
         run: vp run e2e
         env:
           PEERS: "4"
+      - name: Build the approved UI for screenshot comparison
+        env:
+          # For an intentional redesign, pin the reviewed UI commit here in a follow-up commit.
+          UI_BASE: 1343904171203f430dec9b9e26532ef07fdd63c1
+        run: |
+          git fetch --no-tags --depth=1 origin "$UI_BASE"
+          mkdir "$RUNNER_TEMP/approved"
+          git archive "$UI_BASE" | tar -xf - -C "$RUNNER_TEMP/approved"
+          cd "$RUNNER_TEMP/approved"
+          vp install --frozen-lockfile
+          vp run web#build
+      - name: Compare screenshots
+        id: screenshots
+        run: vpx e2e/screenshots.ts "$RUNNER_TEMP/approved/apps/web/dist" "$RUNNER_TEMP/screenshots"
+      - name: Save changed screenshots
+        if: failure() && steps.screenshots.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: changed-screenshots
+          path: ${{ runner.temp }}/screenshots
