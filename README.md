@@ -17,7 +17,7 @@
 
 Stoa brings group calls and technical talks to your own server. A single Go binary forwards media with [Pion WebRTC](https://github.com/pion/webrtc) and serves the [Preact](https://preactjs.com/) client. The interface is in Simplified Chinese.
 
-Stoa is in **early development**. Hosts currently sign in with [m1ngsama ID](https://auth.m1ng.space/) to create rooms. NBTCA account integration and capacity testing are still [on the roadmap](https://github.com/nbtca/Roadmap/issues/117).
+Stoa is in **early development**. Hosts currently sign in with [m1ngsama ID](https://auth.m1ng.space/) to create rooms. NBTCA account integration is still [on the roadmap](https://github.com/nbtca/Roadmap/issues/117).
 
 ## Inside a meeting
 
@@ -56,6 +56,8 @@ bin/stoa -static apps/web/dist -data "$(mktemp -d)" -issuer http://localhost:180
 
 The [deployment guide](deploy/README.md) covers Docker Compose, systemd, sign-in, networking and backups. Register your domain with a compatible identity service before hosting meetings. The test issuer is for local development only.
 
+[Releases](https://github.com/nbtca/stoa/releases) include Linux archives, SHA-256 checksums and matching versioned images. See the [changelog](https://github.com/nbtca/stoa/blob/main/CHANGELOG.md) for upgrade notes and the [sizing measurements](https://github.com/nbtca/stoa/issues/9) for resource use.
+
 The [image workflow](.github/workflows/release.yml) publishes `ghcr.io/nbtca/stoa:edge` for Linux amd64 and arm64 on pushes to `main`. Pin a tested digest for a repeatable deployment.
 
 ## Development
@@ -89,7 +91,7 @@ go run ./cmd/stoa -data "$(mktemp -d)" -origin http://localhost:5173 -issuer htt
 
 ## Contributing
 
-Read the [design discussion](https://github.com/nbtca/stoa/issues/8) or pick an open task. Current work includes [measuring server capacity](https://github.com/nbtca/stoa/issues/17) and [improving the web client](https://github.com/nbtca/stoa/issues/18).
+Read the [design discussion](https://github.com/nbtca/stoa/issues/8) or pick an [open issue](https://github.com/nbtca/stoa/issues).
 
 For a bug report, include reproduction steps, expected behavior, browser and server versions. Omit room links, credentials and recordings. [Report vulnerabilities privately](SECURITY.md). For a pull request, include the results of the [project checks](AGENTS.md#checks).
 
