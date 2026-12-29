@@ -57,7 +57,17 @@ The first grid page includes the viewer. With ten or more participants, use `-la
 
 For a pinned camera, use `-layer pinned -visible 5` at 1280 × 720 or `-layer pinned -visible 7` at 1920 × 1080. Each viewer pins the first remote camera it receives. The other visible cameras use the low layer. Viewers can pin different people. A speaker moving onto the first grid page does not pin their camera.
 
-These examples assume a desktop browser at the default zoom with the chat and people panels closed. The generator always publishes both camera layers and continuous synthetic audio. Browsers can stop unused encodings or send less audio during silence. Add `-screen` on Stoa to send one shared screen to all other participants.
+These examples assume a desktop browser at the default zoom with the chat and people panels closed. By default the generator publishes both camera layers continuously. Keep this default for a comparison with Galene.
+
+To measure how the web client pauses unused encodings, repeat the same Stoa run with `-on-demand`.
+
+```sh
+bin/stoa-load -http "$SERVER_IP:18180" -peers 10 -layer low -visible 8 -on-demand -duration 30s
+```
+
+Each publisher follows the server's `layers` messages. The low layer stays active as a fallback while anyone watches the high layer. The run fails if any camera receives no instructions by the end of warmup. The report counts publishers that wrote at least one frame per layer during measurement. Several viewers can pin the same publisher, so ten high subscriptions can require fewer than ten high uploads.
+
+Audio stays continuous in both modes. A real microphone may send less during silence. Add `-screen` on Stoa to send one shared screen to all other participants. The screen uses one encoding and does not count toward the camera totals.
 
 ## Measure concurrent rooms
 
