@@ -97,6 +97,31 @@ func TestRewriterSequenceWraps(t *testing.T) {
 	}
 }
 
+func TestRewriterLongStream(t *testing.T) {
+	w := &rewriter{}
+	for i := range 2 * 65536 {
+		seq := uint16(i)
+		o, ok := w.next(0, seq, uint32(i*960), nil, true)
+		if !ok || o.seq != seq {
+			t.Fatalf("audio packet %d = %+v %v, want seq %d", i, o, ok, seq)
+		}
+	}
+}
+
+func TestRewriterKeepsSkipAcrossWraps(t *testing.T) {
+	w := &rewriter{}
+	send(w, pkt{seq: 100, keyframe: true})
+	w.target = 1
+	send(w, pkt{src: 1, seq: 65534, keyframe: true})
+	w.skip(1, 65535)
+	for i := range 2 * 65536 {
+		o, ok := send(w, pkt{src: 1, seq: uint16(i)})
+		if want := uint16(102 + i); !ok || o.seq != want {
+			t.Fatalf("video packet %d after padding = %+v %v, want seq %d", i, o, ok, want)
+		}
+	}
+}
+
 // A packet of the new source older than the keyframe it switched at would reuse numbers
 // the old source already sent, so it must be dropped.
 func TestRewriterDropsNewSourcePacketsFromBeforeSwitch(t *testing.T) {

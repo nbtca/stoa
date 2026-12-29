@@ -244,11 +244,18 @@ func (t *track) sendPLI(layer int) {
 
 // readFeedback drains RTCP from one subscriber's sender, answers its NACKs, and relays
 // keyframe requests for the layer that subscriber is receiving or waiting for.
-func (t *track) readFeedback(d *downTrack, sender *webrtc.RTPSender) {
+func (t *track) readFeedback(d *downTrack, sender *webrtc.RTPSender, subscriber *queue) {
+	buf := make([]byte, maxPayloadSize)
 	for {
-		pkts, _, err := sender.ReadRTCP()
+		n, attrs, err := sender.Read(buf)
 		if err != nil {
 			return
+		}
+		// Reuse the packets the report interceptor already decoded.
+		pkts, err := attrs.GetRTCPPackets(buf[:n])
+		if err != nil {
+			slog.Debug("invalid subscriber RTCP", "err", err)
+			continue
 		}
 		for _, pkt := range pkts {
 			switch pkt := pkt.(type) {
@@ -256,6 +263,14 @@ func (t *track) readFeedback(d *downTrack, sender *webrtc.RTPSender) {
 				t.requestKeyframe(d.layer())
 			case *rtcp.TransportLayerNack:
 				d.resend(pkt.Nacks)
+			case *rtcp.ReceiverReport:
+				if t.kind == webrtc.RTPCodecTypeVideo {
+					// Queueing delay must not count towards the round trip.
+					now := time.Now()
+					subscriber.push(func() { d.noteReports(pkt.Reports, now) })
+				}
+			case *rtcp.ReceiverEstimatedMaximumBitrate:
+				d.noteREMB(pkt)
 			}
 		}
 	}

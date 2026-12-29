@@ -17,6 +17,8 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+const opusPayloadType = 111
+
 // Config holds the network settings for media transport.
 type Config struct {
 	// ICEPort is the UDP port that carries all media, and the TCP port for clients that
@@ -159,8 +161,9 @@ func (s *Server) Close() error {
 	return errors.Join(s.udpMux.Close(), s.tcpMux.Close())
 }
 
-func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrtc.API, error) {
-	m := &webrtc.MediaEngine{}
+// RegisterCodecs configures the Opus and VP8 payloads used by the SFU
+// and its load generator. Retransmissions use the original SSRC.
+func RegisterCodecs(m *webrtc.MediaEngine) error {
 	codecs := []struct {
 		params webrtc.RTPCodecParameters
 		kind   webrtc.RTPCodecType
@@ -170,7 +173,7 @@ func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrt
 				MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2,
 				SDPFmtpLine: "minptime=10;useinbandfec=1",
 			},
-			PayloadType: 111,
+			PayloadType: opusPayloadType,
 		}, webrtc.RTPCodecTypeAudio},
 		{webrtc.RTPCodecParameters{
 			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
@@ -179,10 +182,18 @@ func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrt
 	}
 	for _, c := range codecs {
 		if err := m.RegisterCodec(c.params, c.kind); err != nil {
-			return nil, fmt.Errorf("register codec %s: %w", c.params.MimeType, err)
+			return fmt.Errorf("register codec %s: %w", c.params.MimeType, err)
 		}
 	}
 
+	return nil
+}
+
+func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrtc.API, error) {
+	m := &webrtc.MediaEngine{}
+	if err := RegisterCodecs(m); err != nil {
+		return nil, err
+	}
 	if err := webrtc.ConfigureSimulcastExtensionHeaders(m); err != nil {
 		return nil, fmt.Errorf("configure simulcast header extensions: %w", err)
 	}
@@ -208,6 +219,8 @@ func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrt
 		if err := webrtc.ConfigureTWCCSender(m, ir); err != nil {
 			return nil, fmt.Errorf("configure TWCC: %w", err)
 		}
+	} else {
+		m.RegisterFeedback(webrtc.RTCPFeedback{Type: webrtc.TypeRTCPFBGoogREMB}, webrtc.RTPCodecTypeVideo)
 	}
 
 	se := webrtc.SettingEngine{}

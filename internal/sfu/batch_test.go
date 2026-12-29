@@ -9,6 +9,20 @@ import (
 	"time"
 )
 
+func TestFullSendQueueCountsDroppedAudio(t *testing.T) {
+	b := &batchConn{queue: make([]queuedPacket, queueLimit)}
+	for _, header := range [][]byte{
+		{0x80, 111}, {0x80, 111 | 0x80}, {0x80, 96}, {0x80, 201}, {0x16, 111}, {},
+	} {
+		if _, err := b.WriteToAddrPort(header, netip.AddrPort{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b.dropped != 6 || b.droppedAudio != 2 {
+		t.Fatalf("dropped %d packets including %d audio, want 6 including 2 audio", b.dropped, b.droppedAudio)
+	}
+}
+
 // Packets queued for several receivers must all arrive intact and in order, also when
 // one destination cannot be sent to.
 func TestBatchConnDeliversEveryPacket(t *testing.T) {

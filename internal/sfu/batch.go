@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"runtime"
 	"sync"
+	"syscall"
 
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
@@ -24,7 +25,36 @@ func mediaConn(c *net.UDPConn) net.PacketConn {
 	if runtime.GOOS != "linux" {
 		return c
 	}
+	// All publishers share this socket. Simultaneous keyframes can overflow
+	// the default buffer before the mux drains it.
+	if err := growReceiveBuffer(c, 1<<20); err != nil {
+		slog.Warn("could not increase the media socket receive buffer", "err", err)
+	}
 	return newBatchConn(c)
+}
+
+func receiveBuffer(c *net.UDPConn) (int, error) {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var size int
+	var sockErr error
+	if err := raw.Control(func(fd uintptr) {
+		size, sockErr = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF)
+	}); err != nil {
+		return 0, err
+	}
+	return size, sockErr
+}
+
+func growReceiveBuffer(c *net.UDPConn, bytes int) error {
+	size, err := receiveBuffer(c)
+	// Linux doubles SO_RCVBUF requests. Preserve larger host defaults.
+	if err != nil || size >= 2*bytes {
+		return err
+	}
+	return c.SetReadBuffer(bytes)
 }
 
 // batchConn sends UDP packets in batches, one sendmmsg call for all packets queued while
@@ -41,7 +71,7 @@ type batchConn struct {
 	ready chan struct{}
 	done  chan struct{}
 	// dropped counts packets refused because the queue was full.
-	dropped int
+	dropped, droppedAudio int
 }
 
 type queuedPacket struct {
@@ -71,6 +101,10 @@ func (b *batchConn) WriteToAddrPort(p []byte, addr netip.AddrPort) (int, error) 
 	b.mu.Lock()
 	if len(b.queue) >= queueLimit {
 		b.dropped++
+		// SRTP leaves the RTP version, marker and payload type in the clear.
+		if len(p) >= 2 && p[0]>>6 == 2 && p[1]&0x7f == opusPayloadType {
+			b.droppedAudio++
+		}
 		b.mu.Unlock()
 		return len(p), nil
 	}
@@ -129,10 +163,10 @@ func (b *batchConn) flush() {
 		// while this goroutine sends without the lock.
 		b.mu.Lock()
 		out, b.queue = b.queue, out[:0]
-		dropped := b.dropped
+		dropped, audio := b.dropped, b.droppedAudio
 		b.mu.Unlock()
 		if dropped > reported {
-			slog.Warn("UDP send queue full, dropped packets", "total", dropped)
+			slog.Warn("UDP send queue full, dropped packets", "total", dropped, "audio", audio)
 			reported = dropped
 		}
 		for rest := out; len(rest) > 0; {

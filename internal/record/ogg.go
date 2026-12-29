@@ -27,9 +27,8 @@ const (
 	pageEOS = 0x04
 )
 
-// oggStream writes one logical Ogg stream with each packet on its own page. That costs
-// 27 bytes plus the segment table per packet, about 2 kbit/s at 50 packets a second, and
-// keeps every page complete on disk when the process dies.
+// oggStream writes each packet on its own page. For packets under 255 bytes,
+// the header and segment table add 28 bytes per page, or 11.2 kbit/s at 50 packets/s.
 type oggStream struct {
 	w      io.Writer
 	serial uint32
