@@ -1,6 +1,7 @@
 package sfu
 
 import (
+	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -28,7 +29,7 @@ func mediaConn(c *net.UDPConn) net.PacketConn {
 	// All publishers share this socket. Simultaneous keyframes can overflow
 	// the default buffer before the mux drains it.
 	if err := growReceiveBuffer(c, 1<<20); err != nil {
-		slog.Warn("could not increase the media socket receive buffer", "err", err)
+		slog.Warn("could not set the requested UDP receive buffer size", "err", err)
 	}
 	return newBatchConn(c)
 }
@@ -51,10 +52,21 @@ func receiveBuffer(c *net.UDPConn) (int, error) {
 func growReceiveBuffer(c *net.UDPConn, bytes int) error {
 	size, err := receiveBuffer(c)
 	// Linux doubles SO_RCVBUF requests. Preserve larger host defaults.
-	if err != nil || size >= 2*bytes {
+	target := 2 * int64(bytes)
+	if err != nil || int64(size) >= target {
 		return err
 	}
-	return c.SetReadBuffer(bytes)
+	if err := c.SetReadBuffer(bytes); err != nil {
+		return err
+	}
+	size, err = receiveBuffer(c)
+	if err != nil {
+		return err
+	}
+	if int64(size) < target {
+		return fmt.Errorf("kernel capped SO_RCVBUF at %d bytes, want %d (check net.core.rmem_max)", size, target)
+	}
+	return nil
 }
 
 // batchConn sends UDP packets in batches, one sendmmsg call for all packets queued while

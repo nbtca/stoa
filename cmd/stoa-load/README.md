@@ -43,7 +43,8 @@ After the generator exits, stop the test server with `kill "$server"`. For a com
 
 - Use the server's interface TX rate for egress. The generator counts received RTP bytes, which exclude transport overhead and packets that never arrived.
 - CPU is a percentage of one core over the sample. RSS is the process's resident memory at the end. Interface and UDP counters include other traffic in the same network namespace.
-- Check UDP buffer errors on both hosts. A receiver can run out of buffer space even when the server has CPU to spare. In the server's `UDP send queue full` log, `total` counts drops before packets reached the kernel and `audio` counts the Opus packets among them. Both include warmup.
+- Check UDP buffer errors on both hosts. A receiver can run out of buffer space even when the server has CPU to spare. If the server logs a cap on `SO_RCVBUF` at startup, [check the Linux UDP receive buffer](../../deploy/README.md#check-the-linux-udp-receive-buffer).
+- In the server's `UDP send queue full` log, `total` counts drops before packets reached the kernel and `audio` counts the Opus packets among them. Both include warmup.
 - Check the minimum and maximum received camera rates across all viewers for each requested layer. A paused group carrying traffic or a high group receiving only low rates can invalidate the comparison. Rates are in whole kbit/s. The separate per-publisher list covers only `load-0` and includes any shared screen. A failed layer request makes the run exit with an error.
 - Audio and video gaps only appear when another packet arrives. A late packet within the 64-packet replay window can fill a gap from the warmup and reduce the count.
 - Compare the audio write rate per publisher with the target of 50 packets/s. Under load, the generator can miss send intervals without creating a gap in the RTP sequence. Check write errors and expect about 50 received packets/s per remote microphone.
@@ -56,7 +57,17 @@ The first grid page includes the viewer. With ten or more participants, use `-la
 
 For a pinned camera, use `-layer pinned -visible 5` at 1280 × 720 or `-layer pinned -visible 7` at 1920 × 1080. Each viewer pins the first remote camera it receives. The other visible cameras use the low layer. Viewers can pin different people. A speaker moving onto the first grid page does not pin their camera.
 
-These examples assume a desktop browser at the default zoom with the chat and people panels closed. The generator always publishes both camera layers and continuous synthetic audio. Browsers can stop unused encodings or send less audio during silence. Add `-screen` on Stoa to send one shared screen to all other participants.
+These examples assume a desktop browser at the default zoom with the chat and people panels closed. By default the generator publishes both camera layers continuously. Keep this default for a comparison with Galene.
+
+To measure how the web client pauses unused encodings, repeat the same Stoa run with `-on-demand`.
+
+```sh
+bin/stoa-load -http "$SERVER_IP:18180" -peers 10 -layer low -visible 8 -on-demand -duration 30s
+```
+
+Each publisher follows the server's `layers` messages. The low layer stays active as a fallback while anyone watches the high layer. The run fails if any camera receives no instructions by the end of warmup. The report counts publishers that wrote at least one frame per layer during measurement. Several viewers can pin the same publisher, so ten high subscriptions can require fewer than ten high uploads.
+
+Audio stays continuous in both modes. A real microphone may send less during silence. Add `-screen` on Stoa to send one shared screen to all other participants. The screen uses one encoding and does not count toward the camera totals.
 
 ## Measure concurrent rooms
 
