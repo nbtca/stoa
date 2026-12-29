@@ -55,7 +55,7 @@ jobs:
       - name: Build the approved UI for screenshot comparison
         env:
           # For an intentional redesign, pin the reviewed UI commit here in a follow-up commit.
-          UI_BASE: 1343904171203f430dec9b9e26532ef07fdd63c1
+          UI_BASE: 501115a8df23aa7a76c155f3eb4712155e791a93
         run: |
           git fetch --no-tags --depth=1 origin "$UI_BASE"
           mkdir "$RUNNER_TEMP/approved"

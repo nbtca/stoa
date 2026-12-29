@@ -37,9 +37,19 @@ export function roomLink(): string {
   return location.origin + location.pathname;
 }
 
-export function roomFromPath(): string | null {
-  const match = /^\/r\/([a-z0-9][a-z0-9-]{0,62})$/.exec(location.pathname);
+export function roomFromPath(path = location.pathname): string | null {
+  const match = /^\/r\/([a-z0-9][a-z0-9-]{0,62})$/.exec(path);
   return match?.[1] ?? null;
+}
+
+/** Accept only rooms on this installation, never an arbitrary redirect URL. */
+export function roomFromInvite(invite: string): string | null {
+  const text = invite.trim();
+  if (!text.includes("/")) {
+    return roomFromPath(`/r/${text}`);
+  }
+  const url = URL.parse(text, location.origin);
+  return url?.origin === location.origin ? roomFromPath(url.pathname) : null;
 }
 
 /** Loads who is signed in, then the room at the address or, on the home page, their rooms. */
