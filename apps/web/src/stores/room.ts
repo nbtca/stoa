@@ -30,6 +30,10 @@ export const roomRecordings: ReadonlySignal<ReadonlyArray<RecordedMeeting>> = re
 export const ownerError: ReadonlySignal<string | null> = ownerProblem;
 export const createError: ReadonlySignal<string | null> = createProblem;
 
+export function roomLink(): string {
+  return location.origin + location.pathname;
+}
+
 export function roomFromPath(): string | null {
   const match = /^\/r\/([a-z0-9][a-z0-9-]{0,62})$/.exec(location.pathname);
   return match?.[1] ?? null;

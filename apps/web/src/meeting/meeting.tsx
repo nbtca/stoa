@@ -24,7 +24,7 @@ import {
   togglePin,
   unread,
 } from "../stores/panels.ts";
-import { currentRoom } from "../stores/room.ts";
+import { currentRoom, roomLink } from "../stores/room.ts";
 import { Control } from "../ui/control.tsx";
 import { Icon } from "../ui/icon.tsx";
 import { Tile } from "../views/tile.tsx";
@@ -36,7 +36,7 @@ import { RemoteTile } from "./remote-tile.tsx";
 import { ShareControl } from "./share.tsx";
 
 function copyLink() {
-  const url = location.origin + location.pathname;
+  const url = roomLink();
   navigator.clipboard.writeText(url).then(
     () => showToast("会议链接已复制"),
     () => showToast(`复制失败，请手动复制：${url}`),
@@ -52,7 +52,7 @@ function useShortcuts(current: Session) {
         return;
       }
       const target = event.target as HTMLElement | null;
-      if (target?.closest("input, textarea, select, [contenteditable]")) {
+      if (target?.closest("dialog, input, textarea, select, [contenteditable]")) {
         return;
       }
       switch (event.key.toLowerCase()) {
@@ -247,7 +247,7 @@ export function Meeting({ current }: { current: Session }) {
       )}
       <StatsOverlay current={current} />
       {chatOpen.value && <Chat current={current} />}
-      {peopleOpen.value && <People current={current} />}
+      {peopleOpen.value && <People current={current} title={title} />}
       <div className="banners">
         {current.error.value && <p role="alert">{current.error.value}</p>}
         {current.state.value === "reconnecting" ? (

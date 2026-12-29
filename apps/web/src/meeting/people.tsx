@@ -3,11 +3,12 @@ import { togglePeople } from "../stores/panels.ts";
 import { Avatar } from "../ui/avatar.tsx";
 import { IconButton } from "../ui/button.tsx";
 import { Icon } from "../ui/icon.tsx";
+import { InviteButton } from "../views/invite.tsx";
 import panel from "./panel.module.css";
 import styles from "./people.module.css";
 import { askRemove } from "./remote-tile.tsx";
 
-export function People({ current }: { current: Session }) {
+export function People({ current, title }: { current: Session; title: string }) {
   const moderating = current.self.value?.moderator === true;
   const peers = [...current.peers.value.values()].toSorted(
     (a, b) => Number(b.hand) - Number(a.hand) || a.name.localeCompare(b.name, "zh-CN"),
@@ -17,6 +18,7 @@ export function People({ current }: { current: Session }) {
     <aside aria-label="参会者" className={`${panel.panel} ${styles.people}`}>
       <header>
         <h2>参会者 · {peers.length + 1}</h2>
+        <InviteButton title={title} />
         <IconButton label="关闭参会者" onClick={togglePeople}>
           <Icon name="close" />
         </IconButton>
