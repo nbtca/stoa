@@ -76,3 +76,25 @@ func TestBatchConnDeliversEveryPacket(t *testing.T) {
 		}
 	}
 }
+
+func TestSendQueueHoldsReportAndAudioBurst(t *testing.T) {
+	const peers = 50
+	const streams = peers * (peers - 1)
+	var b batchConn
+	for _, burst := range []struct {
+		packet []byte
+		count  int
+	}{
+		{[]byte{0x80, 200}, 2 * streams}, // One sender report per audio and video stream.
+		{[]byte{0x80, opusPayloadType}, streams},
+	} {
+		for range burst.count {
+			if _, err := b.WriteToAddrPort(burst.packet, netip.AddrPort{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(b.queue) != 3*streams || b.dropped != 0 {
+		t.Fatalf("queued %d of %d packets, dropped %d including %d audio", len(b.queue), 3*streams, b.dropped, b.droppedAudio)
+	}
+}
