@@ -3,6 +3,8 @@ package sfu
 import (
 	"io"
 	"net"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -46,5 +48,28 @@ func TestMediaSocketReceiveBuffer(t *testing.T) {
 	}
 	if got := size(ref); got < before {
 		t.Errorf("receive buffer shrank from %d to %d bytes", before, got)
+	}
+}
+
+func TestReceiveBufferReportsSilentCap(t *testing.T) {
+	conn, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	// The doubled request exceeds the signed 32-bit SO_RCVBUF range
+	// even on hosts with an unusually high rmem_max.
+	err = growReceiveBuffer(conn, 1<<30)
+	got, readErr := receiveBuffer(conn)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if err == nil || !strings.Contains(err.Error(), strconv.Itoa(got)) || !strings.Contains(err.Error(), "net.core.rmem_max") {
+		t.Fatalf("buffer capped at %d bytes, want the effective size and kernel setting in the error, got %v", got, err)
 	}
 }

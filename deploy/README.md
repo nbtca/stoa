@@ -61,6 +61,12 @@ sudo systemctl enable --now stoa
 
 Open the public URL, sign in and create a room. Join from a second device on another network. Check audio in both directions, then share a screen. A working homepage alone does not test the media port.
 
+### Check the Linux UDP receive buffer
+
+All publishers share one UDP socket. Stoa requests 1 MiB for incoming bursts and keeps larger defaults. [Linux doubles the request for bookkeeping](https://man7.org/linux/man-pages/man7/socket.7.html), so Stoa expects `SO_RCVBUF` to read back at least 2097152 bytes. If the kernel caps the request, Stoa logs the actual size at startup and continues serving meetings.
+
+If you see this warning and UDP `RcvbufErrors` rise under load, check `sysctl net.core.rmem_max` on the Linux host. If the limit is below 1048576, consider raising it to at least 1048576 under your host's network policy. The limit affects other applications too. Restart Stoa and [repeat the same load](../cmd/stoa-load/README.md) to check for drops. A `UDP send queue full` warning refers to outgoing packets and needs a separate check.
+
 ## Data and recordings
 
 Back up the entire data directory and restrict access to the backup. It contains `rooms.json`, the session signing key `session.key` and audio under `recordings/<room>/<meeting>/`. Losing the signing key signs everyone out.
