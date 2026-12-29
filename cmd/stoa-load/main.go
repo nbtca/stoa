@@ -143,9 +143,10 @@ type counters struct {
 	// only the viewers receive.
 	screenBytes, screenPackets, screenLost atomic.Int64
 
-	mu       sync.Mutex
-	cameras  int
-	perTrack map[string]*videoTrack
+	mu          sync.Mutex
+	cameras     int
+	perTrack    map[string]*videoTrack
+	microphones map[string]*atomic.Int64
 }
 
 type videoTrack struct {
@@ -183,17 +184,17 @@ func (c *counters) video(id string, screen bool, visible int) *videoTrack {
 	return v
 }
 
-// Sequence gaps reveal loss only when another packet arrives. Sample the byte
-// counters once a second to catch visible tracks that stop sending altogether.
-type videoWatch map[*videoTrack]int64
+// Sequence gaps reveal loss only when another packet arrives. Sample each
+// counter once a second to catch tracks that stop sending altogether.
+type trackWatch map[*atomic.Int64]int64
 
-func watchVideos(stats []*counters) videoWatch {
-	watch := make(videoWatch)
+func watchVideos(stats []*counters) trackWatch {
+	watch := make(trackWatch)
 	for _, s := range stats {
 		s.mu.Lock()
 		for _, v := range s.perTrack {
 			if !v.hidden {
-				watch[v] = v.bytes.Load()
+				watch[&v.bytes] = v.bytes.Load()
 			}
 		}
 		s.mu.Unlock()
@@ -201,10 +202,10 @@ func watchVideos(stats []*counters) videoWatch {
 	return watch
 }
 
-func (w videoWatch) sample() int {
+func (w trackWatch) sample() int {
 	before := len(w)
 	for v, last := range w {
-		if now := v.bytes.Load(); now == last {
+		if now := v.Load(); now == last {
 			delete(w, v)
 		} else {
 			w[v] = now
@@ -258,6 +259,10 @@ func runPeers(join func(context.Context, string, *counters) error, n int, layer 
 	watch := watchVideos(stats)
 	visible := len(watch)
 	stalled := 0
+	mics := watchAudio(stats)
+	micCount, silent := len(mics), 0
+	written0, errors0 := audioSent.Load(), audioWriteErrors.Load()
+	audioDelay.take()
 	began := time.Now()
 	fmt.Fprintf(os.Stderr, "all %d participants receive everyone; measuring for %s\n", n, duration)
 	for left := duration; left > 0; left -= time.Second {
@@ -267,9 +272,12 @@ func runPeers(join func(context.Context, string, *counters) error, n int, layer 
 		case <-time.After(min(left, time.Second)):
 			if left >= time.Second {
 				stalled += watch.sample()
+				silent += mics.sample()
 			}
 		}
 	}
+	delays := audioDelay.take()
+	written, failed := audioSent.Load()-written0, audioWriteErrors.Load()-errors0
 	end := snapshot(stats)
 	sent := sentPackets.Load() - sent0
 	video, audio := videoLost.Load()-video0, audioLost.Load()-audio0
@@ -296,10 +304,13 @@ func runPeers(join func(context.Context, string, *counters) error, n int, layer 
 	packets := float64(total[1]+total[3]) / secs
 	bytes := float64(total[0]+total[2]) / secs
 	fmt.Printf("publishers wrote %.0f video packets/s\n", float64(sent)/secs)
+	fmt.Printf("publishers wrote %d audio packets (%.2f/s per participant), %d write errors\n", written, perPeer(written), failed)
+	fmt.Printf("audio delivery delay: p50 %s, p95 %s, p99 %s\n", delays.percentile(50), delays.percentile(95), delays.percentile(99))
 	fmt.Printf("net change in missing video packets: %d (%.2f/s)\n", video, float64(video)/secs)
 	fmt.Printf("net change in missing audio packets: %d (%.2f/s)\n", audio, float64(audio)/secs)
 	if duration >= time.Second {
 		fmt.Printf("visible video tracks with a full second of no packets: %d of %d\n", stalled, visible)
+		fmt.Printf("audio tracks with a full second of no packets: %d of %d\n", silent, micCount)
 	}
 	fmt.Printf("total RTP received by subscribers: %.1f Mbit/s, %.0f packets/s\n", bytes*8/1e6, packets)
 	if screen {
@@ -639,6 +650,7 @@ func (c *counters) receive(remote *webrtc.TrackRemote, receiver *webrtc.RTPRecei
 	isVideo := remote.Kind() == webrtc.RTPCodecTypeVideo
 	isScreen := isVideo && strings.HasSuffix(remote.StreamID(), "-screen")
 	var perTrack *videoTrack
+	var mic *atomic.Int64
 	lost := &audioLost
 	if isVideo {
 		perTrack = c.video(remote.StreamID(), isScreen, view.visible)
@@ -647,7 +659,7 @@ func (c *counters) receive(remote *webrtc.TrackRemote, receiver *webrtc.RTPRecei
 		}
 		lost = &videoLost
 	} else {
-		c.tracks.Add(1)
+		mic = c.audio(remote.StreamID())
 	}
 	buf := make([]byte, 1500)
 	var pkt rtp.Packet
@@ -658,6 +670,9 @@ func (c *counters) receive(remote *webrtc.TrackRemote, receiver *webrtc.RTPRecei
 			return
 		}
 		if pkt.Unmarshal(buf[:n]) == nil {
+			if !isVideo {
+				audioDelay.observe(pkt.Payload, time.Since(audioStart))
+			}
 			if gap := gaps.add(pkt.SequenceNumber); gap != 0 {
 				lost.Add(gap)
 				if isScreen {
@@ -674,6 +689,7 @@ func (c *counters) receive(remote *webrtc.TrackRemote, receiver *webrtc.RTPRecei
 			c.videoBytes.Add(int64(n))
 			c.videoPackets.Add(1)
 		} else {
+			mic.Add(1)
 			c.audioBytes.Add(int64(n))
 			c.audioPackets.Add(1)
 		}
@@ -826,7 +842,12 @@ func sendAudio(ctx context.Context, track *webrtc.TrackLocalStaticRTP) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			_ = track.WriteRTP(pkt)
+			stampAudio(payload, time.Since(audioStart))
+			if err := track.WriteRTP(pkt); err != nil {
+				audioWriteErrors.Add(1)
+			} else {
+				audioSent.Add(1)
+			}
 			pkt.SequenceNumber++
 			pkt.Timestamp += 960
 		}

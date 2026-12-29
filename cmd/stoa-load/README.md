@@ -45,7 +45,9 @@ After the generator exits, stop the test server with `kill "$server"`. For a com
 - CPU is a percentage of one core over the sample. RSS is the process's resident memory at the end. Interface and UDP counters include other traffic in the same network namespace.
 - Check UDP buffer errors on both hosts. A receiver can run out of buffer space even when the server has CPU to spare. In the server's `UDP send queue full` log, `total` counts drops before packets reached the kernel and `audio` counts the Opus packets among them. Both include warmup.
 - Check the requested layer against the per-publisher rates at `load-0`. Audio and video gaps only appear when another packet arrives. A late packet within the 64-packet replay window can fill a gap from the warmup and reduce the count.
-- The stall count includes each visible video track once if it receives no packets in a full one-second sample. With `-visible 8` and at least nine participants, expect eight visible cameras per viewer, plus any shared screen.
+- Compare the audio write rate per publisher with the target of 50 packets/s. Under load, the generator can miss send intervals without creating a gap in the RTP sequence. Check write errors and expect about 50 received packets/s per remote microphone.
+- Audio delivery delay runs from the publisher's RTP write through the SFU to the receiving generator. The generator timestamps its synthetic audio with a monotonic clock shared by all participants in that process. Use one process per room. Percentiles cover received packets only, rounded up to milliseconds, with a separate bucket above one second. They exclude capture, decoding and playback.
+- The stall counts include each microphone or visible video track once if it receives no packets in a full one-second sample. With `-visible 8` and at least nine participants, expect eight visible cameras per viewer, plus any shared screen.
 
 ## Match the meeting layout
 
