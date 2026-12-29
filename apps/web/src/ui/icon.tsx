@@ -1,5 +1,5 @@
-// Paths from Lucide (https://lucide.dev), ISC License, Copyright (c) Lucide Icons and
-// Contributors. Rects and circles are rewritten as paths so each icon is one list.
+// Lucide and Feather icons (ISC and MIT). See public/THIRD_PARTY_NOTICES.txt.
+// Rects and circles are rewritten as paths so each icon is one list.
 const paths = {
   mic: ["M12 19v3", "M19 10v2a7 7 0 0 1-14 0v-2", "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z"],
   micOff: [

@@ -20,6 +20,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
   && mkdir /data
 
 FROM scratch
+COPY LICENSE THIRD_PARTY_NOTICES.txt /
 COPY --from=server /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=server /stoa /stoa
 COPY --from=web /app/apps/web/dist /web

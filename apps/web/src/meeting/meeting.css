@@ -42,7 +42,7 @@
 
   .grid > div,
   .stage {
-    animation: appear var(--duration-300) var(--ease-out);
+    animation: fade var(--duration-300) var(--ease-out);
   }
 
   /* One large tile with the others in a strip beside it, or below it on narrow screens. */
@@ -204,7 +204,7 @@
     font-size: 0.6875rem;
     font-weight: 650;
     font-variant-numeric: tabular-nums;
-    animation: bounce var(--duration-300) var(--ease-spring);
+    animation: pop var(--duration-300) var(--ease-spring);
   }
 
   .unread.hand-badge {

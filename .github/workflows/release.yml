@@ -74,7 +74,7 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
               -ldflags="-s -X main.version=${GITHUB_REF_NAME}" -o "$dir/stoa" ./cmd/stoa
             cp -r apps/web/dist "$dir/web"
-            cp deploy/stoa.service deploy/stoa.env.example README.md "$dir/"
+            cp deploy/stoa.service deploy/stoa.env.example README.md LICENSE THIRD_PARTY_NOTICES.txt "$dir/"
             tar -czf "$dir.tar.gz" "$dir"
           done
           sha256sum stoa-*.tar.gz > SHA256SUMS

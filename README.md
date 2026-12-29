@@ -95,6 +95,10 @@ Set `PEERS` to change how many browsers the end-to-end test starts. It defaults 
 - `apps/web` is the web client.
 - `e2e` holds the browser test and a stand-in for m1ngsama ID that it signs in with.
 
+## Contributing
+
+Open an issue with steps to reproduce the problem, the browser and server versions, and what you expected to happen. Leave out room links, credentials, and recordings. For a pull request, include the checks you ran from [the project checklist](AGENTS.md#checks).
+
 ## License
 
-Not chosen yet.
+Stoa is available under the [MIT License](LICENSE). See the third-party notices for the [server](THIRD_PARTY_NOTICES.txt) and [web client](apps/web/public/THIRD_PARTY_NOTICES.txt).
