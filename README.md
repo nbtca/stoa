@@ -1,108 +1,97 @@
-# Stoa
+<h1 align="center">
+  <img src=".github/assets/stoa.webp" width="100%" alt="Stoa">
+</h1>
 
-Stoa is a self-hosted video meeting server and web client. The server is a single Go binary built on [pion/webrtc](https://github.com/pion/webrtc), and the client is a [Preact](https://preactjs.com) single-page app.
+<p align="center">
+  <strong>Self-hosted video meetings in the browser.</strong><br>
+  Send a room link. Guests can join without an account or an app.
+</p>
 
-Stoa is at an early stage. People who sign in through [m1ngsama ID](https://auth.m1ng.space) create rooms and moderate them. Anyone with a room's link can join as a guest. In a meeting, people exchange audio and video with simulcast, share a screen one person at a time, chat, and raise hands, and the room's creator can mute or remove people, stop a screen share, and end the meeting. A creator can turn on recording for a room. Every meeting in it is then recorded as audio only, one Ogg Opus file per microphone or shared screen, and everyone sees that before and while they take part. See [#8](https://github.com/nbtca/stoa/issues/8) for the design and plan.
+<p align="center">
+  <a href="https://meet.nbtca.space/">NBTCA instance</a> ·
+  <a href="#try-it-locally">Try it locally</a> ·
+  <a href="deploy/README.md">Deployment</a> ·
+  <a href="https://github.com/nbtca/Roadmap/issues/117">Roadmap</a> ·
+  <a href="https://github.com/nbtca/stoa/actions/workflows/ci.yml">CI</a>
+</p>
 
-## Requirements
+Stoa brings group calls and technical talks to your own server. A single Go binary forwards media with [Pion WebRTC](https://github.com/pion/webrtc) and serves the [Preact](https://preactjs.com/) client. The interface is in Simplified Chinese.
 
-- Go 1.27 or later
-- FFmpeg, only to run the recording tests; they are skipped without it
-- [Vite+](https://viteplus.dev), which provides `vp` and installs the pinned Node.js and pnpm
+Stoa is in **early development**. Hosts currently sign in with [m1ngsama ID](https://auth.m1ng.space/) to create rooms. NBTCA account integration and capacity testing are still [on the roadmap](https://github.com/nbtca/Roadmap/issues/117).
 
-## Build and run
+## Inside a meeting
+
+![A local Stoa meeting with four simulated participants, their cameras off and the chat panel open](.github/assets/meeting.webp)
+
+- Share one screen at a time. Choose text mode for code and documents or motion mode for video.
+- Pin a participant, raise your hand or ask a question in chat. Room owners can mute or remove participants, stop screen sharing and end the meeting.
+- Enable audio recording for a room. Participants see a notice before joining and a badge during the call. Stoa saves a separate Ogg Opus file for each microphone and shared audio track. Video and screen images are never recorded.
+
+## Try it locally
+
+You can host a test meeting without a real account. Install [Go](https://go.dev/dl/) 1.27.5 or later and [Vite+](https://viteplus.dev/). Use Node.js 22.18 or later. Run these commands from the repository root.
+
+**1. Build Stoa and start the test sign-in service.** Leave this terminal open.
 
 ```sh
-vp install
+vp install --frozen-lockfile
 vp run build:server
 vp run web#build
-bin/stoa -static apps/web/dist
+vp node --input-type=module -e 'import { startIssuer } from "./e2e/issuer.ts"; await startIssuer("localhost:18081")'
 ```
 
-Open <http://localhost:8080>, sign in, and create a room. Signing in locally needs a local m1ngsama ID, because the production one accepts only `https://meet.m1ng.space` as Stoa's callback; pass its address with `-issuer`.
-
-Browsers allow camera access only on `https://` pages and on `localhost`. In production, put Stoa behind a TLS reverse proxy, run it with `-origin https://meet.m1ng.space`, and open port 7881 for media over both UDP and TCP.
-
-Stoa keeps created rooms in `rooms.json`, the key that signs session cookies in `session.key`, and recordings under `recordings/<room>/<meeting>/`, all in the `-data` directory. Back up that directory; losing `session.key` signs everyone out. Recordings stay until the room's creator deletes them, and an hour of one person speaking takes at most about 30 MB.
-
-## Deploy
-
-Each push to `main` publishes the image `ghcr.io/nbtca/stoa:edge`. A `v*` tag publishes `latest` and the version tags, and attaches Linux archives for amd64 and arm64 to the GitHub release. Each archive holds the binary, the web client, and a systemd unit.
-
-Either way, put Stoa behind a TLS reverse proxy that forwards HTTP and WebSocket to it, and open port 7881 for UDP and TCP.
-
-### Docker
-
-The example uses the current development image. To build it from this checkout, run `docker build -t ghcr.io/nbtca/stoa:edge .` at the repository root. For production, pin a tested image by digest.
+**2. Start the server in another terminal.** Use a fresh data directory to keep test rooms separate.
 
 ```sh
-docker run -d --name stoa --restart unless-stopped \
-  -p 127.0.0.1:8080:8080 -p 7881:7881/tcp -p 7881:7881/udp \
-  -v stoa-data:/data \
-  ghcr.io/nbtca/stoa:edge \
-  -public-ip 203.0.113.10 -origin https://meet.example.com
+bin/stoa -static apps/web/dist -data "$(mktemp -d)" -issuer http://localhost:18081
 ```
 
-[`deploy/compose.yaml`](deploy/compose.yaml) does the same with Docker Compose; set `STOA_PUBLIC_IP` and `STOA_ORIGIN` before `docker compose up -d`. The image listens on `0.0.0.0:8080`, serves the web client from `/web`, and keeps its data in the `/data` volume. Flags after the image name are passed to the server.
+**3. Join from two windows.** Open <http://localhost:8080> and select **用 m1ngsama ID 登录**. The test service signs you in as `owner`. Enter a meeting title and a room name such as `weekly`, then select **创建会议室**. Open the room link in a private window to join as a guest.
 
-### systemd
+> [!WARNING]
+> Keep the [test issuer](e2e/issuer.ts) on localhost. It accepts identities without verifying them. Stop both processes with Ctrl+C when you finish.
 
-```sh
-version=v1.2.3   # the release to install
-tar -xzf "stoa-$version-linux-amd64.tar.gz" && cd "stoa-$version-linux-amd64"
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin stoa
-sudo install -m 755 stoa /usr/local/bin/stoa
-sudo mkdir -p /usr/local/share/stoa && sudo cp -r web /usr/local/share/stoa/
-sudo install -D -m 644 stoa.env.example /etc/stoa/stoa.env   # then edit it
-sudo install -m 644 stoa.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now stoa
-```
+## Self-hosting
 
-The unit keeps data in `/var/lib/stoa/data` and limits the server to 300 MB of memory.
+The [deployment guide](deploy/README.md) covers Docker Compose, systemd, sign-in, networking and backups. Register your domain with a compatible identity service before hosting meetings. The test issuer is for local development only.
 
-## Server flags
-
-| Flag         | Default                   | Meaning                                                                         |
-| ------------ | ------------------------- | ------------------------------------------------------------------------------- |
-| `-http`      | `127.0.0.1:8080`          | Address for HTTP and WebSocket signalling                                       |
-| `-ice-port`  | `7881`                    | UDP port that carries all media, and TCP port for clients that cannot use UDP   |
-| `-public-ip` | none                      | Comma-separated public addresses to advertise when the server is behind 1:1 NAT |
-| `-static`    | none                      | Directory of the built web client to serve at `/`                               |
-| `-origin`    | `http://localhost:8080`   | Public origin people reach Stoa at                                              |
-| `-issuer`    | `https://auth.m1ng.space` | m1ngsama ID origin that signs people in                                         |
-| `-data`      | `data`                    | Directory for created rooms, the session key, and recordings                    |
-| `-debug`     | `false`                   | Log debug messages                                                              |
-| `-version`   |                           | Print the version and exit                                                      |
+The [image workflow](.github/workflows/release.yml) publishes `ghcr.io/nbtca/stoa:edge` for Linux amd64 and arm64 on pushes to `main`. Pin a tested digest for a repeatable deployment.
 
 ## Development
 
+To run the browser test, stop the local sign-in service first. The test starts its own issuer on the same port. Install FFmpeg so the Go tests can decode the recorded audio.
+
 ```sh
-vp run dev             # web client on Vite's dev server, proxying /ws, /api, and /auth to 127.0.0.1:8080
-go run ./cmd/stoa      # server, in another terminal
-vp check               # format, lint, and type check the TypeScript
-go test -race ./...    # Go unit tests
-vp run e2e             # builds both, then signs in, creates a room, and joins it from headless Chromium
+vpx playwright install chromium
+go test -race ./...
+vp check
+vp run web#test
+vp run size
+vp run e2e
 ```
 
-Set `PEERS` to change how many browsers the end-to-end test starts. It defaults to 3.
+The [end-to-end test](e2e/meeting.ts) builds the server and client, then checks media, screen sharing, reconnection, moderation and recordings in Chromium. It starts with three participants. Set `PEERS` to change that number.
 
-## Layout
+For live client edits, restart the test issuer and run `vp run dev`. In a separate terminal, start the Go server with the origin printed by Vite, without the trailing slash.
 
-- `cmd/stoa` is the server entry point.
-- `internal/sfu` holds rooms, participants, signalling, and media forwarding.
-- `internal/auth` signs people in through m1ngsama ID and keeps their session in a signed cookie.
-- `internal/store` saves created rooms.
-- `internal/record` writes recordings as Ogg Opus files and lists and deletes them.
-- `internal/api` serves the HTTP endpoints for rooms.
-- `apps/web` is the web client.
-- `e2e` holds the browser test and a stand-in for m1ngsama ID that it signs in with.
+```sh
+go run ./cmd/stoa -data "$(mktemp -d)" -origin http://localhost:5173 -issuer http://localhost:18081
+```
+
+| Where to start                                                                         | What it does                                                              |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| [Server](cmd/stoa) · [Load generator](cmd/stoa-load)                                   | Start the meeting service or simulate participants.                       |
+| [Media server](internal/sfu)                                                           | Forward audio and video, select simulcast layers and manage participants. |
+| [Authentication](internal/auth) · [Room API](internal/api) · [Storage](internal/store) | Sign people in, check ownership and persist room settings.                |
+| [Recorder](internal/record)                                                            | Write, list and delete audio tracks.                                      |
+| [Web client](apps/web/src)                                                             | Manage the lobby, meeting controls and browser media sessions.            |
 
 ## Contributing
 
-Open an issue with steps to reproduce the problem, the browser and server versions, and what you expected to happen. Leave out room links, credentials, and recordings. For a pull request, include the checks you ran from [the project checklist](AGENTS.md#checks).
+Read the [design discussion](https://github.com/nbtca/stoa/issues/8) or pick an open task. Current work includes [adapting video to each viewer’s bandwidth](https://github.com/nbtca/stoa/issues/14), [measuring server capacity](https://github.com/nbtca/stoa/issues/17) and [improving the web client](https://github.com/nbtca/stoa/issues/18).
 
-Report security vulnerabilities [privately](SECURITY.md).
+For a bug report, include reproduction steps, expected behavior, browser and server versions. Omit room links, credentials and recordings. [Report vulnerabilities privately](SECURITY.md). For a pull request, include the results of the [project checks](AGENTS.md#checks).
 
 ## License
 
-Stoa is available under the [MIT License](LICENSE). See the third-party notices for the [server](THIRD_PARTY_NOTICES.txt) and [web client](apps/web/public/THIRD_PARTY_NOTICES.txt).
+[MIT](LICENSE) · Third-party notices for the [server](THIRD_PARTY_NOTICES.txt) and [web client](apps/web/public/THIRD_PARTY_NOTICES.txt)
