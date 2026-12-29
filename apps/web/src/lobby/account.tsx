@@ -10,7 +10,7 @@ export function SignedIn() {
   }
   return person ? (
     <p className={styles.account}>
-      已登录为 {person.name}
+      <span>已登录为 {person.name}</span>
       <Button onClick={() => void signOut()} variant="link">
         退出登录
       </Button>
