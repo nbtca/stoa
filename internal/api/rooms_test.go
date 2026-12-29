@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/m1ngsama/stoa/internal/auth"
-	"github.com/m1ngsama/stoa/internal/record"
-	"github.com/m1ngsama/stoa/internal/store"
+	"github.com/nbtca/stoa/internal/auth"
+	"github.com/nbtca/stoa/internal/record"
+	"github.com/nbtca/stoa/internal/store"
 )
 
 const origin = "https://meet.example"

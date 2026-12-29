@@ -2,7 +2,7 @@
 
 Stoa is a self-hosted video meeting server and web client. The server is a single Go binary built on [pion/webrtc](https://github.com/pion/webrtc), and the client is a [Preact](https://preactjs.com) single-page app.
 
-Stoa is at an early stage. People who sign in through [m1ngsama ID](https://auth.m1ng.space) create rooms and moderate them. Anyone with a room's link can join as a guest. In a meeting, people exchange audio and video with simulcast, share a screen one person at a time, chat, and raise hands, and the room's creator can mute or remove people, stop a screen share, and end the meeting. A creator can turn on recording for a room. Every meeting in it is then recorded as audio only, one Ogg Opus file per microphone or shared screen, and everyone sees that before and while they take part. See [#8](https://github.com/m1ngsama/stoa/issues/8) for the design and plan.
+Stoa is at an early stage. People who sign in through [m1ngsama ID](https://auth.m1ng.space) create rooms and moderate them. Anyone with a room's link can join as a guest. In a meeting, people exchange audio and video with simulcast, share a screen one person at a time, chat, and raise hands, and the room's creator can mute or remove people, stop a screen share, and end the meeting. A creator can turn on recording for a room. Every meeting in it is then recorded as audio only, one Ogg Opus file per microphone or shared screen, and everyone sees that before and while they take part. See [#8](https://github.com/nbtca/stoa/issues/8) for the design and plan.
 
 ## Requirements
 
@@ -27,17 +27,19 @@ Stoa keeps created rooms in `rooms.json`, the key that signs session cookies in 
 
 ## Deploy
 
-Each push to `main` publishes the image `ghcr.io/m1ngsama/stoa:edge`. A `v*` tag publishes `latest` and the version tags, and attaches Linux archives for amd64 and arm64 to the GitHub release. Each archive holds the binary, the web client, and a systemd unit.
+Each push to `main` publishes the image `ghcr.io/nbtca/stoa:edge`. A `v*` tag publishes `latest` and the version tags, and attaches Linux archives for amd64 and arm64 to the GitHub release. Each archive holds the binary, the web client, and a systemd unit.
 
 Either way, put Stoa behind a TLS reverse proxy that forwards HTTP and WebSocket to it, and open port 7881 for UDP and TCP.
 
 ### Docker
 
+The example uses the current development image. To build it from this checkout, run `docker build -t ghcr.io/nbtca/stoa:edge .` at the repository root. For production, pin a tested image by digest.
+
 ```sh
 docker run -d --name stoa --restart unless-stopped \
   -p 127.0.0.1:8080:8080 -p 7881:7881/tcp -p 7881:7881/udp \
   -v stoa-data:/data \
-  ghcr.io/m1ngsama/stoa:latest \
+  ghcr.io/nbtca/stoa:edge \
   -public-ip 203.0.113.10 -origin https://meet.example.com
 ```
 
@@ -98,6 +100,8 @@ Set `PEERS` to change how many browsers the end-to-end test starts. It defaults 
 ## Contributing
 
 Open an issue with steps to reproduce the problem, the browser and server versions, and what you expected to happen. Leave out room links, credentials, and recordings. For a pull request, include the checks you ran from [the project checklist](AGENTS.md#checks).
+
+Report security vulnerabilities [privately](SECURITY.md).
 
 ## License
 

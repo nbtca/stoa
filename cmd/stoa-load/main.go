@@ -36,7 +36,7 @@ import (
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 
-	"github.com/m1ngsama/stoa/internal/sfu"
+	"github.com/nbtca/stoa/internal/sfu"
 )
 
 func main() {

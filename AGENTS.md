@@ -2,7 +2,7 @@
 
 ## Where decisions live
 
-- [#8](https://github.com/m1ngsama/stoa/issues/8) holds the architecture, the plan, the decisions made, and the open questions. Read it before changing the design.
+- [#8](https://github.com/nbtca/stoa/issues/8) holds the architecture, the plan, the decisions made, and the open questions. Read it before changing the design.
 - #1 to #7 are source studies of Galene, LiveKit, mediasoup, Jitsi Videobridge, extension points, web clients, and recording. Their `file:line` references point at the commits listed in the first comment on #8.
 - Track new work in issues, not in files in this repository.
 

@@ -17,11 +17,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/m1ngsama/stoa/internal/api"
-	"github.com/m1ngsama/stoa/internal/auth"
-	"github.com/m1ngsama/stoa/internal/record"
-	"github.com/m1ngsama/stoa/internal/sfu"
-	"github.com/m1ngsama/stoa/internal/store"
+	"github.com/nbtca/stoa/internal/api"
+	"github.com/nbtca/stoa/internal/auth"
+	"github.com/nbtca/stoa/internal/record"
+	"github.com/nbtca/stoa/internal/sfu"
+	"github.com/nbtca/stoa/internal/store"
 )
 
 var version = "dev"

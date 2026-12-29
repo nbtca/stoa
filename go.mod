@@ -1,4 +1,4 @@
-module github.com/m1ngsama/stoa
+module github.com/nbtca/stoa
 
 go 1.27.5
 

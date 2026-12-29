@@ -1,6 +1,6 @@
 [Unit]
 Description=Stoa video meeting server
-Documentation=https://github.com/m1ngsama/stoa
+Documentation=https://github.com/nbtca/stoa
 After=network-online.target
 Wants=network-online.target
 

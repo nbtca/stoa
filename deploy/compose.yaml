@@ -2,7 +2,7 @@
 # port 7881 for media over both UDP and TCP.
 services:
   stoa:
-    image: ghcr.io/m1ngsama/stoa:latest
+    image: ghcr.io/nbtca/stoa:edge
     restart: unless-stopped
     command:
       - -public-ip=${STOA_PUBLIC_IP:?set the server's public address}
