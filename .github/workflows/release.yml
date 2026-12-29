@@ -69,15 +69,18 @@ jobs:
       - name: Build archives
         run: |
           for arch in amd64 arm64; do
-            dir="stoa-${GITHUB_REF_NAME}-linux-${arch}"
+            name="stoa-${GITHUB_REF_NAME}-linux-${arch}"
+            dir="$RUNNER_TEMP/$name"
             mkdir -p "$dir"
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
               -ldflags="-s -X main.version=${GITHUB_REF_NAME}" -o "$dir/stoa" ./cmd/stoa
-            cp -r apps/web/dist "$dir/web"
+            go version -m "$dir/stoa" | grep -F 'vcs.modified=false'
+            cp -R apps/web/dist "$dir/web"
             cp deploy/stoa.service deploy/stoa.env.example README.md LICENSE THIRD_PARTY_NOTICES.txt "$dir/"
-            tar -czf "$dir.tar.gz" "$dir"
+            tar -czf "$dir.tar.gz" -C "$RUNNER_TEMP" "$name"
           done
+          cd "$RUNNER_TEMP"
           sha256sum stoa-*.tar.gz > SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" --generate-notes stoa-*.tar.gz SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes "$RUNNER_TEMP"/stoa-*.tar.gz "$RUNNER_TEMP/SHA256SUMS"
         env:
           GH_TOKEN: ${{ github.token }}
