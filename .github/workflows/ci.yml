@@ -50,6 +50,8 @@ jobs:
         run: vp run e2e
         env:
           PEERS: "4"
+      - name: Test NBTCA sign-in and guest access
+        run: vpx e2e/nbtca.ts
       - name: Build the approved UI for screenshot comparison
         env:
           # For an intentional redesign, pin the reviewed UI commit here in a follow-up commit.

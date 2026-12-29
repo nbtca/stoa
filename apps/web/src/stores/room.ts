@@ -1,10 +1,10 @@
-import { type ReadonlySignal, signal } from "@preact/signals";
+import { computed, type ReadonlySignal, signal } from "@preact/signals";
 import {
+  type AuthInfo,
   createRoom,
   deleteRecording,
   errorMessage,
   me as fetchMe,
-  type Me,
   myRooms as fetchMyRooms,
   type RecordedMeeting,
   recordings as fetchRecordings,
@@ -13,7 +13,7 @@ import {
   setRecord,
 } from "../api.ts";
 
-const person = signal<Me | null | undefined>(undefined);
+const auth = signal<AuthInfo>();
 const room = signal<RoomInfo | null | undefined>(undefined);
 const rooms = signal<ReadonlyArray<RoomInfo>>([]);
 const recordings = signal<ReadonlyArray<RecordedMeeting>>([]);
@@ -21,7 +21,10 @@ const ownerProblem = signal<string | null>(null);
 const createProblem = signal<string | null>(null);
 
 /** undefined while loading, null for a guest. */
-export const me: ReadonlySignal<Me | null | undefined> = person;
+export const me = computed(() => auth.value?.person);
+export const signInMethod = computed(() =>
+  auth.value?.provider === "nbtca" ? "NBTCA 账号登录" : "m1ngsama ID 登录",
+);
 /** The room at /r/<name>: undefined while loading, null if it does not exist. */
 export const currentRoom: ReadonlySignal<RoomInfo | null | undefined> = room;
 export const myRooms: ReadonlySignal<ReadonlyArray<RoomInfo>> = rooms;
@@ -41,12 +44,12 @@ export function roomFromPath(): string | null {
 
 /** Loads who is signed in, then the room at the address or, on the home page, their rooms. */
 export async function load() {
-  person.value = await fetchMe().catch(() => null);
+  auth.value = await fetchMe().catch(() => ({ person: null, provider: null }));
   const name = roomFromPath();
   if (name) {
     room.value = await fetchRoom(name).catch(() => null);
     await loadRecordings();
-  } else if (person.value) {
+  } else if (me.value) {
     rooms.value = await fetchMyRooms().catch(() => []);
   }
 }

@@ -17,7 +17,7 @@
 
 Stoa brings group calls and technical talks to your own server. A single Go binary forwards media with [Pion WebRTC](https://github.com/pion/webrtc) and serves the [Preact](https://preactjs.com/) client. The interface is in Simplified Chinese.
 
-Stoa is in **early development**. Hosts currently sign in with [m1ngsama ID](https://auth.m1ng.space/) to create rooms. NBTCA account integration is still [on the roadmap](https://github.com/nbtca/Roadmap/issues/117).
+Stoa is in **early development**. To create a room on [meet.nbtca.space](https://meet.nbtca.space/), sign in with your [NBTCA account](https://docs.nbtca.space/concepts/nbtca-account). Other installations use [m1ngsama ID](https://auth.m1ng.space/) by default.
 
 ## Inside a meeting
 
@@ -54,7 +54,7 @@ bin/stoa -static apps/web/dist -data "$(mktemp -d)" -issuer http://localhost:180
 
 ## Self-hosting
 
-The [deployment guide](deploy/README.md) covers Docker Compose, systemd, sign-in, networking and backups. Register your domain with a compatible identity service before hosting meetings. The test issuer is for local development only.
+The [deployment guide](deploy/README.md) covers Docker Compose, systemd, networking and backups. [Register sign-in](deploy/README.md#register-sign-in) before hosting meetings. The test issuer is for local development only.
 
 [Releases](https://github.com/nbtca/stoa/releases) include Linux archives, SHA-256 checksums and matching versioned images. See the [changelog](https://github.com/nbtca/stoa/blob/main/CHANGELOG.md) for upgrade notes and the [sizing measurements](https://github.com/nbtca/stoa/issues/9) for resource use.
 
@@ -71,9 +71,12 @@ vp check
 vp run web#test
 vp run size
 vp run e2e
+vpx e2e/nbtca.ts
 ```
 
 The [end-to-end test](e2e/meeting.ts) builds the server and client, then checks media, screen sharing, reconnection, moderation and recordings in Chromium. It starts with three participants. Set `PEERS` to change that number.
+
+The [NBTCA test](e2e/nbtca.ts) uses the same build and a local Logto stand-in to check sign-in, room creation, sign-out and guest access.
 
 For live client edits, restart the test issuer and run `vp run dev`. In a separate terminal, start the Go server with the origin printed by Vite, without the trailing slash.
 

@@ -1,6 +1,8 @@
 // Calls to Stoa's HTTP API for sign-in and rooms.
 
-export type Me = { sub: string; name: string };
+type Me = { sub: string; name: string };
+
+export type AuthInfo = { person: Me | null; provider: string | null };
 
 export type RoomInfo = {
   name: string;
@@ -26,8 +28,7 @@ export function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.name === "ApiError" ? error.message : fallback;
 }
 
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, { ...init, credentials: "same-origin" });
+async function read<T>(res: Response): Promise<T> {
   if (res.status === 204) {
     return undefined as T;
   }
@@ -44,7 +45,14 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-export const me = () => call<Me | null>("/auth/me");
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  return read<T>(await fetch(path, { ...init, credentials: "same-origin" }));
+}
+
+export async function me(): Promise<AuthInfo> {
+  const res = await fetch("/auth/me", { credentials: "same-origin" });
+  return { person: await read<Me | null>(res), provider: res.headers.get("Stoa-Auth-Provider") };
+}
 
 export const room = (name: string) => call<RoomInfo>(`/api/rooms/${encodeURIComponent(name)}`);
 

@@ -14,7 +14,7 @@ export type PeerInfo = {
   id: string;
   name: string;
   hand?: boolean;
-  /** Signed in through m1ngsama ID. */
+  /** Signed in through this server's identity provider. */
   verified?: boolean;
   moderator?: boolean;
   micOff?: boolean;
