@@ -5,6 +5,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -72,4 +73,42 @@ func TestReceiveBufferReportsSilentCap(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), strconv.Itoa(got)) || !strings.Contains(err.Error(), "net.core.rmem_max") {
 		t.Fatalf("buffer capped at %d bytes, want the effective size and kernel setting in the error, got %v", got, err)
 	}
+}
+
+func TestMediaSocketSendBuffer(t *testing.T) {
+	conn, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var socket io.Closer = conn
+	defer func() {
+		if err := socket.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	size := func() int {
+		t.Helper()
+		n, err := socketBuffer(conn, syscall.SO_SNDBUF)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	inherited := size()
+	socket = mediaConn(conn)
+	got := size()
+	if err := conn.SetWriteBuffer(1 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if want := max(inherited, size()); got < want {
+		t.Errorf("send buffer = %d bytes, want at least %d", got, want)
+	}
+}
+
+func receiveBuffer(c *net.UDPConn) (int, error) {
+	return socketBuffer(c, syscall.SO_RCVBUF)
+}
+
+func growReceiveBuffer(c *net.UDPConn, bytes int) error {
+	return growSocketBuffer(c, syscall.SO_RCVBUF, bytes)
 }

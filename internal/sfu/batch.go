@@ -13,11 +13,12 @@ import (
 	"golang.org/x/net/ipv6"
 )
 
-// batchSize is the most packets one sendmmsg call carries. queueLimit is how many
-// packets may wait to be sent, about 50 ms of a 20-person meeting's video.
+// In a 50-person room one round of audio and video reports can coincide
+// with 50 × 49 audio packets. Let the queue absorb that burst without
+// increasing the number of packets per sendmmsg call.
 const (
 	batchSize  = 64
-	queueLimit = 2048
+	queueLimit = 8192
 )
 
 // mediaConn returns the socket the ICE UDP mux uses. Only Linux has sendmmsg, and only
@@ -26,15 +27,18 @@ func mediaConn(c *net.UDPConn) net.PacketConn {
 	if runtime.GOOS != "linux" {
 		return c
 	}
-	// All publishers share this socket. Simultaneous keyframes can overflow
-	// the default buffer before the mux drains it.
-	if err := growReceiveBuffer(c, 1<<20); err != nil {
+	// All peers share one socket. Keyframes and RTCP reports can arrive in
+	// bursts, and one incoming packet can trigger many outgoing writes.
+	if err := growSocketBuffer(c, syscall.SO_RCVBUF, 4<<20); err != nil {
 		slog.Warn("could not set the requested UDP receive buffer size", "err", err)
+	}
+	if err := growSocketBuffer(c, syscall.SO_SNDBUF, 1<<20); err != nil {
+		slog.Warn("could not set the requested UDP send buffer size", "err", err)
 	}
 	return newBatchConn(c)
 }
 
-func receiveBuffer(c *net.UDPConn) (int, error) {
+func socketBuffer(c *net.UDPConn, option int) (int, error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
 		return 0, err
@@ -42,29 +46,33 @@ func receiveBuffer(c *net.UDPConn) (int, error) {
 	var size int
 	var sockErr error
 	if err := raw.Control(func(fd uintptr) {
-		size, sockErr = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF)
+		size, sockErr = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, option)
 	}); err != nil {
 		return 0, err
 	}
 	return size, sockErr
 }
 
-func growReceiveBuffer(c *net.UDPConn, bytes int) error {
-	size, err := receiveBuffer(c)
-	// Linux doubles SO_RCVBUF requests. Preserve larger host defaults.
+func growSocketBuffer(c *net.UDPConn, option, bytes int) error {
+	size, err := socketBuffer(c, option)
+	// Linux doubles buffer requests. Preserve larger host defaults.
 	target := 2 * int64(bytes)
 	if err != nil || int64(size) >= target {
 		return err
 	}
-	if err := c.SetReadBuffer(bytes); err != nil {
+	set, name, limit := c.SetReadBuffer, "SO_RCVBUF", "net.core.rmem_max"
+	if option == syscall.SO_SNDBUF {
+		set, name, limit = c.SetWriteBuffer, "SO_SNDBUF", "net.core.wmem_max"
+	}
+	if err := set(bytes); err != nil {
 		return err
 	}
-	size, err = receiveBuffer(c)
+	size, err = socketBuffer(c, option)
 	if err != nil {
 		return err
 	}
 	if int64(size) < target {
-		return fmt.Errorf("kernel capped SO_RCVBUF at %d bytes, want %d (check net.core.rmem_max)", size, target)
+		return fmt.Errorf("kernel capped %s at %d bytes, want %d (check %s)", name, size, target, limit)
 	}
 	return nil
 }
