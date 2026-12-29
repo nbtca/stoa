@@ -8,6 +8,7 @@ import { Icon } from "../ui/icon.tsx";
 import { Switch } from "../ui/switch.tsx";
 import { SignedIn } from "./account.tsx";
 import styles from "./lobby.module.css";
+import { Portico } from "./portico.tsx";
 
 function onCreate(event: SubmitEvent) {
   event.preventDefault();
@@ -45,8 +46,11 @@ function Help() {
 function Welcome() {
   return (
     <section className={styles.hero}>
-      <h1>视频会议</h1>
-      <p>在浏览器里见面，不用安装应用。</p>
+      <div>
+        <h1>视频会议</h1>
+        <p>在浏览器里见面，不用安装应用。</p>
+      </div>
+      <Portico />
     </section>
   );
 }
@@ -70,7 +74,7 @@ function JoinRoom() {
           <Icon name="link" />
           加入会议
         </h2>
-        <p>{me.value ? "加入前可以检查摄像头和麦克风。" : "无需登录，加入前可以预览画面。"}</p>
+        <p>{me.value ? "加入前可以检查摄像头和麦克风。" : "无需登录，可先预览画面。"}</p>
       </div>
       <div className={styles.invite}>
         <input
@@ -106,7 +110,7 @@ function Host() {
           <Icon name="camera" />
           创建会议室
         </h2>
-        <p>每次开会都能用同一条邀请链接。</p>
+        <p>每次开会都能用同一条链接。</p>
       </div>
       <SignedIn />
     </section>
