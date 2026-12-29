@@ -45,22 +45,8 @@ function Help() {
 function Welcome() {
   return (
     <section className={styles.hero}>
-      <div>
-        <h1>
-          一条链接，<span>就能见面。</span>
-        </h1>
-        <p>在浏览器里开视频会议，不用安装应用。</p>
-      </div>
-      <div aria-hidden="true" className={styles.faces}>
-        <span>
-          <Icon name="waveform" />
-        </span>
-        <span />
-        <span>
-          <Icon name="micOff" />
-        </span>
-        <span />
-      </div>
+      <h1>视频会议</h1>
+      <p>在浏览器里见面，不用安装应用。</p>
     </section>
   );
 }
