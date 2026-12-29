@@ -19,6 +19,7 @@ const httpAddr = "localhost:18080";
 const issuerAddr = "localhost:18081";
 const relayAddr = "localhost:18082";
 const base = `http://${httpAddr}`;
+const invitation = `邀请你参加「端到端测试」\n${base}/r/e2e`;
 const data = mkdtempSync(joinPath(tmpdir(), "stoa-e2e-"));
 
 const issuer = await startIssuer(issuerAddr);
@@ -212,6 +213,16 @@ async function createAndJoin(browser: Browser, name: string): Promise<Page> {
   await page.getByLabel("自动录音", { exact: false }).check();
   await page.getByRole("button", { name: "创建会议室" }).click();
   await page.getByRole("heading", { name: "端到端测试" }).waitFor();
+  await page.getByRole("button", { name: "邀请参会" }).click();
+  const invite = page.getByRole("dialog", { name: "邀请参会" });
+  const preview = await invite.getByLabel("会议邀请").inputValue();
+  if (preview !== invitation) {
+    throw new Error(
+      `room invitation is ${JSON.stringify(preview)}, want ${JSON.stringify(invitation)}`,
+    );
+  }
+  await page.keyboard.press("Escape");
+  await invite.waitFor({ state: "detached" });
   await page.getByRole("button", { name: "加入会议" }).click();
   await page.locator(".meeting").waitFor();
   return page;
@@ -937,6 +948,19 @@ try {
     // sees the guest's microphone marked off there afterwards.
     await moderator.keyboard.press("p");
     const people = moderator.getByRole("complementary", { name: "参会者" });
+    await people.getByRole("button", { name: "邀请参会" }).click();
+    const invite = moderator.getByRole("dialog", { name: "邀请参会" });
+    await invite.getByRole("button", { name: "复制邀请" }).click();
+    await invite.getByText("邀请已复制").waitFor();
+    const copied = await moderator.evaluate(() => navigator.clipboard.readText());
+    if (copied !== invitation) {
+      throw new Error(
+        `copied invitation is ${JSON.stringify(copied)}, want ${JSON.stringify(invitation)}`,
+      );
+    }
+    await invite.getByRole("button", { name: "关闭" }).click();
+    await invite.waitFor({ state: "detached" });
+    process.stderr.write("ok: the copied meeting invitation matches the room preview\n");
     const guestRow = people.getByRole("listitem").filter({ hasText: "peer-1" });
     await guestRow.getByRole("button", { name: "静音" }).click();
     await guest.getByRole("button", { name: "开麦克风", exact: true }).waitFor();

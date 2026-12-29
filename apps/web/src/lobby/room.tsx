@@ -30,6 +30,7 @@ import { Control } from "../ui/control.tsx";
 import { Field } from "../ui/field.tsx";
 import { Switch } from "../ui/switch.tsx";
 import { DeviceSelect } from "../views/device-select.tsx";
+import { InviteButton } from "../views/invite.tsx";
 import { Tile } from "../views/tile.tsx";
 import { SignedIn } from "./account.tsx";
 import styles from "./lobby.module.css";
@@ -152,7 +153,10 @@ export function RoomLobby() {
         <div className={styles.joinSide}>
           <div className={styles.heading}>
             <h1>{room.title}</h1>
-            <p className="meta">由 {room.ownerName} 发起</p>
+            <div className={styles.host}>
+              <p className="meta">由 {room.ownerName} 发起</p>
+              <InviteButton title={room.title} />
+            </div>
           </div>
           {room.record && (
             <p className={styles.recordingNote}>
