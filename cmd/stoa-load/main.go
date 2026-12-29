@@ -143,22 +143,23 @@ type counters struct {
 	// only the viewers receive.
 	screenBytes, screenPackets, screenLost atomic.Int64
 
-	mu          sync.Mutex
-	cameras     int
-	perTrack    map[string]*videoTrack
-	microphones map[string]*atomic.Int64
+	mu            sync.Mutex
+	cameras       int
+	perTrack      map[string]*videoTrack
+	microphones   map[string]*atomic.Int64
+	requestFailed atomic.Bool
 }
 
 type videoTrack struct {
-	bytes         atomic.Int64
-	hidden, first bool
+	bytes                 atomic.Int64
+	hidden, first, screen bool
 }
 
 func (v *videoTrack) layer(mode string) int {
 	if v.hidden {
 		return -1
 	}
-	if mode == "high" || (mode == "pinned" && v.first) {
+	if !v.screen && (mode == "high" || (mode == "pinned" && v.first)) {
 		return 1
 	}
 	return 0
@@ -176,6 +177,7 @@ func (c *counters) video(id string, screen bool, visible int) *videoTrack {
 		c.cameras++
 	}
 	v := &videoTrack{
+		screen: screen,
 		hidden: !screen && visible > 0 && c.cameras > visible,
 		first:  !screen && c.cameras == 1,
 	}
@@ -250,12 +252,14 @@ func runPeers(join func(context.Context, string, *counters) error, n int, layer 
 	sent0, video0, audio0 := sentPackets.Load(), videoLost.Load(), audioLost.Load()
 	start := snapshot(stats)
 	screenStart := screenSnapshot(stats)
-	trackStart := map[string]int64{}
-	stats[0].mu.Lock()
-	for id, v := range stats[0].perTrack {
-		trackStart[id] = v.bytes.Load()
+	trackStart := make(map[*videoTrack]int64)
+	for _, s := range stats {
+		s.mu.Lock()
+		for _, v := range s.perTrack {
+			trackStart[v] = v.bytes.Load()
+		}
+		s.mu.Unlock()
 	}
-	stats[0].mu.Unlock()
 	watch := watchVideos(stats)
 	visible := len(watch)
 	stalled := 0
@@ -284,15 +288,25 @@ func runPeers(join func(context.Context, string, *counters) error, n int, layer 
 	secs := time.Since(began).Seconds()
 	var rates []int
 	stats[0].mu.Lock()
-	for id, v := range stats[0].perTrack {
-		rates = append(rates, int(float64(v.bytes.Load()-trackStart[id])*8/secs/1000))
+	for _, v := range stats[0].perTrack {
+		rates = append(rates, int(float64(v.bytes.Load()-trackStart[v])*8/secs/1000))
 	}
 	stats[0].mu.Unlock()
 	slices.Sort(rates)
 	fmt.Printf("video kbit/s that load-0 receives from each publisher: %v\n", rates)
 
+	for i, group := range cameraRates(trackStart, layer, secs) {
+		if len(group) != 0 {
+			fmt.Printf("camera kbit/s requested %s: %d tracks, min %d, max %d\n",
+				[]string{"paused", "low", "high"}[i], len(group), slices.Min(group), slices.Max(group))
+		}
+	}
+
 	var total [4]int64
 	for i := range n {
+		if stats[i].requestFailed.Load() {
+			return fmt.Errorf("load-%d could not request its camera layers", i)
+		}
 		for k := range total {
 			total[k] += end[i][k] - start[i][k]
 		}
@@ -317,6 +331,17 @@ func runPeers(join func(context.Context, string, *counters) error, n int, layer 
 		reportScreen(stats, screenStart, secs)
 	}
 	return nil
+}
+
+func cameraRates(start map[*videoTrack]int64, layer string, secs float64) [3][]int {
+	var groups [3][]int
+	for v, before := range start {
+		if !v.screen {
+			i := v.layer(layer) + 1
+			groups[i] = append(groups[i], int(float64(v.bytes.Load()-before)*8/secs/1000))
+		}
+	}
+	return groups
 }
 
 func snapshot(stats []*counters) [][4]int64 {
@@ -655,6 +680,7 @@ func (c *counters) receive(remote *webrtc.TrackRemote, receiver *webrtc.RTPRecei
 	if isVideo {
 		perTrack = c.video(remote.StreamID(), isScreen, view.visible)
 		if err := show(perTrack.layer(view.layer)); err != nil {
+			c.requestFailed.Store(true)
 			slog.Warn("cannot request camera layer", "stream", remote.StreamID(), "err", err)
 		}
 		lost = &videoLost
