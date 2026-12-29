@@ -17,6 +17,8 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+const opusPayloadType = 111
+
 // Config holds the network settings for media transport.
 type Config struct {
 	// ICEPort is the UDP port that carries all media, and the TCP port for clients that
@@ -170,7 +172,7 @@ func newAPI(cfg Config, udpMux ice.UDPMux, tcpMux ice.TCPMux, twcc bool) (*webrt
 				MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2,
 				SDPFmtpLine: "minptime=10;useinbandfec=1",
 			},
-			PayloadType: 111,
+			PayloadType: opusPayloadType,
 		}, webrtc.RTPCodecTypeAudio},
 		{webrtc.RTPCodecParameters{
 			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
