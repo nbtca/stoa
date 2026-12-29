@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -143,6 +145,36 @@ func TestDownTrackResendsLostPacket(t *testing.T) {
 	if len(sink.pkts) != 5 {
 		t.Errorf("resent a packet older than the buffer holds")
 	}
+}
+
+func TestDownTrackLimitsResendsPerPacket(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var rings [numLayers]packetRing
+		sink := &packetSink{}
+		d := newDownTrack("v", "s", vp8Codec, layerLow, &rings, nil)
+		d.stream = sink
+		send := func(seq uint16) {
+			t.Helper()
+			vp8, payload := vp8Key(seq)
+			rings[layerLow].add(seq, true, payload)
+			live := [numLayers]bool{true, false}
+			if _, err := d.write(layerLow, &rtp.Header{SequenceNumber: seq}, payload, vp8, true, live); err != nil {
+				t.Fatal(err)
+			}
+		}
+		send(1)
+		for range 5 {
+			time.Sleep(100 * time.Millisecond)
+			d.resend([]rtcp.NackPair{{PacketID: 1}})
+		}
+		// A new packet in the same ring slot must still be recoverable.
+		send(1 + ringSize)
+		d.resend([]rtcp.NackPair{{PacketID: 1 + ringSize}})
+		want := []uint16{1, 1, 1, 1, 1 + ringSize, 1 + ringSize}
+		if !slices.Equal(sink.seqs, want) {
+			t.Errorf("sent %v, want %v", sink.seqs, want)
+		}
+	})
 }
 
 // A paused subscriber gets no video. On resuming it waits for a keyframe, and the

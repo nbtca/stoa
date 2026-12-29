@@ -33,31 +33,39 @@ type downTrack struct {
 	rings *[numLayers]packetRing
 	// stats counts what this subscriber was sent, shared by all its down tracks.
 	stats *traffic
-	// sent maps each outgoing sequence number to the packet it came from, by sequence number modulo ringSize.
-	sent [ringSize]sentPacket
+	// Only video needs the mapping from outgoing sequence number to source packet.
+	sent *[ringSize]sentPacket
 }
 
 // sentPacket records how one outgoing packet was rewritten, so it can be sent again.
 type sentPacket struct {
-	valid bool
-	src   int
-	seq   uint16
+	src     int
+	valid   bool
+	retries uint8
+	seq     uint16
 	// srcSeq is the packet's sequence number in layer src.
 	srcSeq uint16
-	ts     uint32
 	pid    uint16
+	ts     uint32
 	tl0    uint8
 	// resent is the Unix nanoseconds of the latest retransmission.
 	resent int64
 }
 
-// minResendGap stops a packet from being sent twice for NACKs that cross on the wire.
-const minResendGap = 20 * time.Millisecond
+const (
+	// NACKs can cross on the wire or repeat until the packet leaves the ring.
+	minResendGap = 20 * time.Millisecond
+	maxResends   = 3
+)
 
 const maxPayloadSize = 1500
 
 func newDownTrack(id, streamID string, codec webrtc.RTPCodecCapability, layer int, rings *[numLayers]packetRing, stats *traffic) *downTrack {
-	return &downTrack{id: id, streamID: streamID, codec: codec, want: layer, rw: rewriter{target: layer}, rings: rings, stats: stats}
+	d := &downTrack{id: id, streamID: streamID, codec: codec, want: layer, rw: rewriter{target: layer}, rings: rings, stats: stats}
+	if rings != nil {
+		d.sent = new([ringSize]sentPacket)
+	}
+	return d
 }
 
 func (d *downTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
@@ -182,7 +190,7 @@ func (d *downTrack) resend(nacks []rtcp.NackPair) {
 	for _, pair := range nacks {
 		pair.Range(func(seq uint16) bool {
 			s := &d.sent[seq%ringSize]
-			if !s.valid || s.seq != seq || now-s.resent < int64(minResendGap) {
+			if !s.valid || s.seq != seq || s.retries >= maxResends || now-s.resent < int64(minResendGap) {
 				return true
 			}
 			payload, marker, ok := d.rings[s.src].get(s.srcSeq, d.payload[:])
@@ -193,6 +201,7 @@ func (d *downTrack) resend(nacks []rtcp.NackPair) {
 				vp8.rewrite(payload, s.pid, s.tl0)
 			}
 			s.resent = now
+			s.retries++
 			if d.stats != nil {
 				d.stats.resent.Add(1)
 			}
