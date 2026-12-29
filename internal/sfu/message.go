@@ -21,9 +21,11 @@ type Message struct {
 	Sources map[string]string `json:"sources,omitempty"`
 	// Track and Layer select a simulcast layer: Track is a track ID of the publisher named
 	// by ID. Layer -1 pauses the track's video for this subscriber, as for a hidden tile.
-	Track string     `json:"track,omitempty"`
-	Layer *int       `json:"layer,omitempty"`
-	Peers []PeerInfo `json:"peers,omitempty"`
+	Track string `json:"track,omitempty"`
+	Layer *int   `json:"layer,omitempty"`
+	// Priority ranks a visible camera for this viewer only.
+	Priority string     `json:"priority,omitempty"`
+	Peers    []PeerInfo `json:"peers,omitempty"`
 	// Self describes the receiving participant in a joined message.
 	Self *PeerInfo `json:"self,omitempty"`
 	// Peer describes the participant in a peer-joined message.
@@ -130,6 +132,9 @@ func parseClientMessage(data []byte) (Message, error) {
 			return m, fmt.Errorf("answer needs target %q and an sdp", targetSub)
 		}
 	case "layer":
+		if m.Priority != "" && m.Priority != "speaker" && m.Priority != "pinned" {
+			return m, fmt.Errorf("layer priority must be speaker or pinned when present")
+		}
 		if m.ID == "" || m.Track == "" || m.Layer == nil || *m.Layer < layerPaused || *m.Layer >= numLayers {
 			return m, fmt.Errorf("layer needs id, track, and a layer from %d to %d", layerPaused, numLayers-1)
 		}

@@ -21,7 +21,7 @@ type traffic struct {
 	reportedPackets, lost256 uint64
 	rttSum                   time.Duration
 	rttCount                 int64
-	rembKbps                 atomic.Int64
+	rembKbps, rembAt         atomic.Int64
 }
 
 // logSession writes one line when a participant leaves, enough to tell how their

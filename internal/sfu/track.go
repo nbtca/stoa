@@ -67,6 +67,7 @@ type track struct {
 	pli [numLayers]throttle
 	// lastPacket holds, per layer, the Unix nanoseconds of the latest packet read.
 	lastPacket [numLayers]atomic.Int64
+	kbps       [numLayers]atomic.Int64
 }
 
 // live reports which layers have sent a packet within layerTimeout of now.
@@ -163,6 +164,7 @@ func (t *track) removeDown(d *downTrack) {
 func (t *track) forward(layer int, remote *webrtc.TrackRemote, sink Sink) {
 	buf := make([]byte, maxPayloadSize)
 	var pkt rtp.Packet
+	var rate layerRate
 	video := t.kind == webrtc.RTPCodecTypeVideo
 	for {
 		n, _, err := remote.Read(buf)
@@ -197,6 +199,9 @@ func (t *track) forward(layer int, remote *webrtc.TrackRemote, sink Sink) {
 			sink.Write(pkt.SequenceNumber, pkt.Timestamp, pkt.Payload)
 		}
 		if ok && video {
+			if kbps := rate.add(now, len(pkt.Payload)); kbps > 0 {
+				t.kbps[layer].Store(kbps)
+			}
 			t.rings[layer].add(pkt.SequenceNumber, pkt.Marker, pkt.Payload)
 		}
 		if !ok {
@@ -244,7 +249,7 @@ func (t *track) sendPLI(layer int) {
 
 // readFeedback drains RTCP from one subscriber's sender, answers its NACKs, and relays
 // keyframe requests for the layer that subscriber is receiving or waiting for.
-func (t *track) readFeedback(d *downTrack, sender *webrtc.RTPSender, subscriber *queue) {
+func (t *track) readFeedback(d *downTrack, sender *webrtc.RTPSender, subscriber *participant) {
 	buf := make([]byte, maxPayloadSize)
 	for {
 		n, attrs, err := sender.Read(buf)
@@ -267,7 +272,10 @@ func (t *track) readFeedback(d *downTrack, sender *webrtc.RTPSender, subscriber 
 				if t.kind == webrtc.RTPCodecTypeVideo {
 					// Queueing delay must not count towards the round trip.
 					now := time.Now()
-					subscriber.push(func() { d.noteReports(pkt.Reports, now) })
+					subscriber.q.push(func() {
+						d.noteReports(pkt.Reports, now)
+						subscriber.adjust(now)
+					})
 				}
 			case *rtcp.ReceiverEstimatedMaximumBitrate:
 				d.noteREMB(pkt)

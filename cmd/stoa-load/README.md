@@ -55,7 +55,9 @@ Stoa logs the following fields when a participant leaves. They cover the whole s
 
 - `video_rr_rtt_ms` is the mean round-trip time from video receiver reports. The separate `rtt_ms` field comes from ICE and may describe the publishing connection.
 - `video_rr_loss_pct` estimates video loss by weighting each report's loss fraction by the number of sequence numbers since the preceding report. This can differ from the generator's net gaps when packets arrive late or a report goes missing.
-- `remb_kbps` is the subscriber's latest receiver-estimated maximum bitrate. A report can cover several videos. Count its bitrate once. The synthetic client sends receiver reports but does not estimate bandwidth like Chrome.
+- `remb_kbps` is the subscriber's latest receiver-estimated maximum bitrate. A report can cover several videos. Count its bitrate once. The synthetic client sends receiver reports but does not send REMB. Its layer requests stay fixed, so use a browser to test adaptation.
+
+When video loss or rising RTT indicates congestion, Stoa uses a recent REMB estimate to reduce camera traffic for that viewer. It keeps the screen share and gives pinned cameras and speakers priority. After four healthy reporting intervals, the server tries one more layer. Hidden cameras stay paused.
 
 ## Measure recording storage
 
